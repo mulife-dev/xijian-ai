@@ -1,0 +1,14 @@
+bin/
+*.exe
+*.tmp
+*.log
+data/
+media/tmp/
+web/node_modules/
+internal/webembed/dist/*
+!internal/webembed/dist/.gitkeep
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm

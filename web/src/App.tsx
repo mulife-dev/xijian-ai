@@ -1,0 +1,1053 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError, makeIdemKey, type ApiContext } from './shared/api';
+import {
+  ROLE_ORDER,
+  ROLE_PROFILES,
+  ROLE_UTTERANCES,
+  applyDraftPatchWithFence,
+  canPerformAction,
+  formatCents,
+  getRoleProfile,
+  redoInboundDraft,
+  undoInboundDraft,
+  type RoleKey,
+} from './shared/core';
+import { archiveOldLocalDrafts, requestPersistentStorage, saveLocalDraft } from './shared/db';
+import { processCapturedFile } from './shared/hooks/usePhotoCapture';
+import { probeVoiceCapabilities, useVoiceSession } from './shared/hooks/useVoiceSession';
+import { useAppStore } from './shared/store';
+import { GarmentSvg } from './components/GarmentSvg';
+import {
+  AuditLedgerView,
+  BuyerView,
+  FinanceView,
+  InboundView,
+  LookupView,
+  OpsView,
+  SalesView,
+  WarehouseOpsView,
+  type RoleViewsProps,
+} from './components/RoleViews';
+
+export const App: React.FC = () => {
+  const s = useAppStore();
+  const profile = getRoleProfile(s.role);
+
+  const [catalog, setCatalog] = useState<any[]>([]);
+  const [matrixCells, setMatrixCells] = useState<any[]>([]);
+  const [parties, setParties] = useState<any[]>([]);
+  const [pos, setPos] = useState<any[]>([]);
+  const [pendingPrices, setPendingPrices] = useState<any[]>([]);
+  const [shipments, setShipments] = useState<any[]>([]);
+  const [afterSales, setAfterSales] = useState<any[]>([]);
+  const [vouchers, setVouchers] = useState<any[]>([]);
+  const [history, setHistory] = useState<any[]>([]);
+  const [auditResult, setAuditResult] = useState<any | null>(null);
+  const [opsOverview, setOpsOverview] = useState<any | null>(null);
+  const [quota, setQuota] = useState<Record<string, any>>({});
+  const [lookupResult, setLookupResult] = useState<any | null>(null);
+  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
+  const [salesItems, setSalesItems] = useState<any[]>([
+    { spuId: 'SPU-01', name: '立领单盘扣连衣裙', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'M', qty: 1 },
+    { spuId: 'SPU-01', name: '立领单盘扣连衣裙', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'XL', qty: 2 },
+  ]);
+  const [lastReceipt, setLastReceipt] = useState<any | null>(null);
+  const [clarifyData, setClarifyData] = useState<any | null>(null);
+  const [guardPct, setGuardPct] = useState(0);
+  const [guardReady, setGuardReady] = useState(false);
+  const [textInput, setTextInput] = useState('');
+
+  const sheetBodyRef = useRef<HTMLDivElement | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const longPressTimer = useRef<number | undefined>(undefined);
+  const guardTimer = useRef<number | undefined>(undefined);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const ctx = useCallback(
+    (): ApiContext => ({
+      token: useAppStore.getState().token,
+      bookMode: useAppStore.getState().bookMode,
+      storeId: useAppStore.getState().storeId,
+      warehouseId: useAppStore.getState().warehouseId,
+    }),
+    [],
+  );
+
+  // Sync CSS theme vars to active role
+  useEffect(() => {
+    document.documentElement.style.setProperty('--role-accent', profile.accent);
+    document.documentElement.style.setProperty('--role-soft', profile.soft);
+  }, [profile]);
+
+  // Auto-dismiss toast
+  useEffect(() => {
+    if (!s.toast) return;
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => useAppStore.getState().clearToast(), 2500);
+  }, [s.toast]);
+
+  // Reset modal scrollTop & bind Escape close
+  useEffect(() => {
+    if (s.modal && sheetBodyRef.current) sheetBodyRef.current.scrollTop = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && useAppStore.getState().modal) {
+        handleCloseModal();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [s.modal]);
+
+  // Boot: request persistent storage, archive old IndexedDB drafts, login default owner
+  useEffect(() => {
+    void requestPersistentStorage();
+    void archiveOldLocalDrafts();
+    void loginAs('store-owner');
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const c = ctx();
+    if (!c.token) return;
+    const role = useAppStore.getState().role;
+    try {
+      const qRes = await api.quota(c);
+      setQuota(qRes.data);
+      if (role === 'observation-ops') {
+        const ov = await api.opsOverview(c);
+        setOpsOverview(ov.data);
+        return;
+      }
+      const [catRes, matRes, parRes, asRes, histRes, dRes] = await Promise.all([
+        api.catalog(c),
+        api.matrix(c, useAppStore.getState().draft.spuId),
+        api.parties(c),
+        api.listAfterSales(c),
+        api.history(c),
+        api.getActiveDraft(c),
+      ]);
+      setCatalog(catRes.data.items);
+      setMatrixCells(matRes.data.cells);
+      setParties(parRes.data.items);
+      setAfterSales(asRes.data.items);
+      setHistory(histRes.data.items);
+      useAppStore.getState().setDraft(dRes.data);
+      void saveLocalDraft(c.bookMode, c.storeId, c.warehouseId, dRes.data, true);
+
+      if (canPerformAction(role, 'purchase.confirm') || role === 'finance-auditor') {
+        const ppRes = await api.pendingPrice(c);
+        setPendingPrices(ppRes.data.items);
+      }
+      if (canPerformAction(role, 'purchase.confirm')) {
+        const poRes = await api.listPO(c);
+        setPos(poRes.data.items);
+      }
+      if (canPerformAction(role, 'shipment.dispatch') || role === 'readonly-auditor') {
+        const shRes = await api.listShipments(c);
+        setShipments(shRes.data.items);
+      }
+      if (canPerformAction(role, 'payment.confirm') || role === 'readonly-auditor') {
+        const vRes = await api.listVouchers(c);
+        setVouchers(vRes.data.items);
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        useAppStore.getState().showToast(err.message, 'err');
+      }
+    }
+  }, [ctx]);
+
+  const loginAs = async (roleKey: RoleKey) => {
+    const p = ROLE_PROFILES[roleKey];
+    try {
+      const res = await api.login(p.loginUser, '123456');
+      useAppStore.getState().setSession(res.data.token, res.data.session.username, roleKey);
+      useAppStore.getState().showToast(`已切换为${p.label}`, 'ok');
+      setAuditResult(null);
+      setLookupResult(null);
+      await refreshAll();
+    } catch (err: any) {
+      useAppStore.getState().showToast(err.message || '登录失败', 'err');
+    }
+  };
+
+  useEffect(() => {
+    if (s.token) void refreshAll();
+  }, [s.bookMode, s.storeId, s.warehouseId]);
+
+  const handleCloseModal = () => {
+    const st = useAppStore.getState();
+    if (st.micState === 'recording') st.setMicState('idle');
+    if (st.modal?.type === 'inbound-confirm' && st.draft.fsm === 'AWAITING_CONFIRM') {
+      st.voidToken('关闭确认框');
+    }
+    window.clearInterval(guardTimer.current);
+    st.closeModal();
+  };
+
+  const applyOps = async (ops: any[]) => {
+    const op0 = ops[0];
+    if (!op0) return;
+    const st = useAppStore.getState();
+    if (op0.op === 'PUSH_VIEW') {
+      if (op0.target_view) st.pushView(op0.target_view);
+      if (ops[1]?.op === 'SET_PARTY') st.openModal('party', '选择客户', false);
+      return;
+    }
+    if (op0.op === 'POP_VIEW') {
+      st.popView();
+      return;
+    }
+    if (op0.op === 'UNDO') {
+      await handleUndo();
+      return;
+    }
+    if (op0.op === 'PREVIEW_SUBMIT') {
+      st.setActiveView('inbound');
+      await handleOpenInboundConfirm();
+      return;
+    }
+    if (op0.op === 'CONFIRM_COMMIT') {
+      if (st.draft.fsm === 'AWAITING_CONFIRM' && guardReady) await handleCommitInbound();
+      else st.showToast('请先点“核对入库”并稍候', 'warn');
+      return;
+    }
+    if (op0.op === 'ASK_CLARIFY') {
+      setClarifyData(op0);
+      st.openModal('clarify', '请确认一下', true);
+      return;
+    }
+    if (op0.op === 'SET_PAYMENT') {
+      st.setActiveView('finance');
+      st.showToast(`已填入 ${formatCents(op0.amount_cents || 0)}，请核对确认`, 'ok');
+      return;
+    }
+    await handlePatchOps(ops);
+  };
+
+  const handleVoiceEvent = useCallback((msg: any) => {
+    const st = useAppStore.getState();
+    if (msg.type === 'error') {
+      st.addTrace(msg.code || 'WS_ERR', msg.message);
+      st.showToast(msg.message, 'err');
+    } else if (msg.type === 'quota_warning') {
+      void api.quota(ctx()).then((r) => setQuota(r.data));
+    } else if (msg.type === 'draft_patch') {
+      void applyOps(msg.ops ?? []);
+    }
+  }, [ctx]);
+
+  useVoiceSession(handleVoiceEvent);
+
+  const runUtterance = async (text: string) => {
+    const st = useAppStore.getState();
+    st.addTrace('NLU_IN', text);
+    st.setSubtitle(`“${text}”`);
+    window.setTimeout(() => useAppStore.getState().setSubtitle(''), 2200);
+    try {
+      const res = await api.parseNLU(ctx(), text, st.activeView, { spuId: st.draft.spuId, color: st.draft.color });
+      await applyOps(res.data.parsed.ops);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        st.addTrace(err.businessCode, err.message);
+        st.showToast(err.message, 'err');
+      }
+    }
+  };
+
+  const handlePatchOps = async (ops: any[]) => {
+    const st = useAppStore.getState();
+    const local = applyDraftPatchWithFence(st.draft, { draftId: st.draft.draftId, baseRev: st.draft.draftRev, ops });
+    if (!local.applied) return;
+    st.setDraft(local.draft);
+    if (!st.online) {
+      void saveLocalDraft(st.bookMode, st.storeId, st.warehouseId, local.draft, false);
+      st.showToast('已暂存本机', 'warn');
+      return;
+    }
+    try {
+      const res = await api.patchDraft(ctx(), st.draft.draftId, st.draft.draftRev, ops);
+      if (res.data.applied) {
+        st.setDraft(res.data.draft);
+        void saveLocalDraft(st.bookMode, st.storeId, st.warehouseId, res.data.draft, true);
+      }
+    } catch (err: any) {
+      st.showToast(err.message || '同步失败', 'err');
+    }
+  };
+
+  const handleUndo = async () => {
+    const st = useAppStore.getState();
+    if (!st.online) {
+      const u = undoInboundDraft(st.draft);
+      if (u.ok) st.setDraft(u.draft);
+      return;
+    }
+    const res = await api.undoDraft(ctx(), st.draft.draftId);
+    if (res.data.ok) st.setDraft(res.data.draft);
+  };
+
+  const handleRedo = async () => {
+    const st = useAppStore.getState();
+    if (!st.online) {
+      const r = redoInboundDraft(st.draft);
+      if (r.ok) st.setDraft(r.draft);
+      return;
+    }
+    const res = await api.redoDraft(ctx(), st.draft.draftId);
+    if (res.data.ok) st.setDraft(res.data.draft);
+  };
+
+  const handleOpenInboundConfirm = async () => {
+    const st = useAppStore.getState();
+    if (!st.online) {
+      st.showToast('已断网，请联网后再核对入库', 'err');
+      return;
+    }
+    try {
+      const pv = await api.validatePreview(ctx(), st.draft.draftId);
+      st.setDraft({ ...st.draft, confirmToken: pv.data.confirmToken, fsm: 'AWAITING_CONFIRM' });
+      setGuardPct(0);
+      setGuardReady(false);
+      st.openModal('inbound-confirm', '核对本次入库', false);
+      const start = Date.now();
+      window.clearInterval(guardTimer.current);
+      guardTimer.current = window.setInterval(() => {
+        const pct = Math.min(100, Math.round(((Date.now() - start) / 800) * 100));
+        setGuardPct(pct);
+        if (pct >= 100) {
+          window.clearInterval(guardTimer.current);
+          setGuardReady(true);
+        }
+      }, 50);
+    } catch (err: any) {
+      st.showToast(err.message || '预检失败', 'err');
+    }
+  };
+
+  const handleCommitInbound = async () => {
+    const st = useAppStore.getState();
+    if (st.draft.fsm === 'COMMITTING') return;
+    if (!st.online) {
+      st.showToast('已断网，请联网后再确认入库', 'err');
+      return;
+    }
+    st.setDraft({ ...st.draft, fsm: 'COMMITTING' });
+    try {
+      const res = await api.commitInbound(ctx(), st.draft.draftId, st.draft.confirmToken, st.simulate409, makeIdemKey());
+      st.setSimulate409(false);
+      st.setDraft(res.data.draft);
+      handleCloseModal();
+      st.showToast(`已入库 ${res.data.result.totalQty} 件`, 'ok');
+      await refreshAll();
+    } catch (err: any) {
+      st.setSimulate409(false);
+      handleCloseModal();
+      st.voidToken('提交失败');
+      st.showToast(err instanceof ApiError ? err.message : '提交失败', 'err');
+    }
+  };
+
+  const simulateSlowRace = () => {
+    const st = useAppStore.getState();
+    if (!canPerformAction(st.role, 'inbound.allocate')) {
+      st.showToast('请先切到店主或仓库演示', 'warn');
+      return;
+    }
+    const staleRev = st.draft.draftRev;
+    void handlePatchOps([{ op: 'DELTA_SKU_QTY', color: st.draft.color, size_system: 'alpha', size_raw: 'M', delta: 1 }]);
+    st.showToast('模拟手改 +1，等待旧 AI 返回…', 'warn');
+    window.setTimeout(() => {
+      const cur = useAppStore.getState().draft;
+      const drop = applyDraftPatchWithFence(cur, {
+        draftId: cur.draftId,
+        baseRev: staleRev,
+        ops: [{ op: 'SET_SKU_QTY', color: cur.color, size_system: 'alpha', size_raw: 'M', qty: 99 }],
+      });
+      useAppStore.getState().addTrace('FENCE_DROP', `base_rev=${staleRev} < rev=${cur.draftRev} (${drop.reason})`);
+      useAppStore.getState().showToast('已拦截过期的 AI 修改，手改数未丢', 'ok');
+    }, 700);
+  };
+
+  const handlePhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const p = await processCapturedFile(file);
+      useAppStore.getState().addTrace('PHOTO_OK', `${p.width}x${p.height} ${Math.round(p.bytes / 1024)}KB sha=${p.sha256.slice(0, 8)}`);
+      await handlePhotoSearch('similar', p.sha256);
+    } catch (err: any) {
+      useAppStore.getState().showToast(err.message || '图片处理失败', 'err');
+    }
+  };
+
+  const handlePhotoSearch = async (hint: 'similar' | 'blur', sha256?: string) => {
+    try {
+      const res = await api.photoLookup(ctx(), { hint, sha256, emptyGallery: useAppStore.getState().emptyGallery });
+      setLookupResult(res.data);
+      if (profile.tabs.includes('lookup')) useAppStore.getState().setActiveView('lookup');
+    } catch (err: any) {
+      useAppStore.getState().showToast(err.message, 'err');
+    }
+  };
+
+  const sharedProps: RoleViewsProps = {
+    catalog,
+    matrixCells,
+    parties,
+    pos,
+    pendingPrices,
+    shipments,
+    afterSales,
+    vouchers,
+    history,
+    auditResult,
+    opsOverview,
+    lookupResult,
+    selectedPartyId,
+    salesItems,
+    onRefresh: () => void refreshAll(),
+    onPatchDelta: (key, op, val) => {
+      const [color, size_system, size_raw] = key.split('|');
+      void handlePatchOps([op === 'SET_SKU_QTY' ? { op, color, size_system, size_raw, qty: val } : { op, color, size_system, size_raw, delta: val }]);
+    },
+    onAllocUnalloc: (color, size_system, size_raw) =>
+      void handlePatchOps([
+        { op: 'SET_UNALLOCATED_QTY', color, qty_delta: -1 },
+        { op: 'DELTA_SKU_QTY', color, size_system, size_raw, delta: 1 },
+      ]),
+    onUndo: () => void handleUndo(),
+    onRedo: () => void handleRedo(),
+    onSwitchSpu: async () => {
+      const next = s.draft.spuId === 'SPU-04' ? 'SPU-01' : 'SPU-04';
+      const st = catalog.find((x) => x.id === next);
+      const updated = { ...s.draft, spuId: next, color: st?.colors?.[0] ?? '黑色', confirmToken: '' };
+      s.setDraft(updated);
+      if (s.online) {
+        await api.putActiveDraft(ctx(), updated);
+        const m = await api.matrix(ctx(), next);
+        setMatrixCells(m.data.cells);
+      }
+    },
+    onChangeColor: (color) => s.setDraft({ ...s.draft, color }),
+    onChangePoRef: (poRef) => s.setDraft({ ...s.draft, poRef, confirmToken: '' }),
+    onOpenInboundConfirm: () => void handleOpenInboundConfirm(),
+    onPhotoSearch: (hint) => void handlePhotoSearch(hint),
+    onClearLookup: () => setLookupResult(null),
+    onPickFoundForInbound: async (spuId) => {
+      const st = catalog.find((x) => x.id === spuId);
+      const updated = { ...s.draft, spuId, color: st?.colors?.[0] ?? '黑色', confirmToken: '' };
+      s.setDraft(updated);
+      s.setActiveView('inbound');
+      if (s.online) {
+        await api.putActiveDraft(ctx(), updated);
+        const m = await api.matrix(ctx(), spuId);
+        setMatrixCells(m.data.cells);
+      }
+    },
+    onPickFoundForSales: () => s.setActiveView('sales'),
+    onSalesQty: (idx, step) =>
+      setSalesItems((arr) => arr.map((it, i) => (i === idx ? { ...it, qty: Math.max(1, it.qty + step) } : it))),
+    onCommitSales: async (dispatchNow) => {
+      if (!selectedPartyId) {
+        s.openModal('party', '选择客户', false);
+        return;
+      }
+      if (!s.online) {
+        s.showToast('已断网，请联网后再开单', 'err');
+        return;
+      }
+      try {
+        const res = await api.commitSales(ctx(), {
+          partyId: selectedPartyId,
+          items: salesItems,
+          dispatchNow,
+          allowNegativeStock: s.allowNegativeStock,
+        });
+        if (dispatchNow && res.data.printSnapshot) {
+          setLastReceipt(res.data.printSnapshot);
+          s.openModal('receipt', '电子小票', true);
+        } else {
+          s.showToast('已开单占货，已通知仓库发货', 'ok');
+        }
+        await refreshAll();
+      } catch (err: any) {
+        s.showToast(err.message, 'err');
+      }
+    },
+    onParkSales: () => s.showToast('已挂单', 'ok'),
+    onSubmitAfterSales: async (type) => {
+      try {
+        await api.createAfterSales(ctx(), { soNo: 'SO-1002', type, qty: 1, spuId: 'SPU-01', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'M' });
+        s.showToast('已提交，待仓库验货', 'ok');
+        await refreshAll();
+      } catch (err: any) {
+        s.showToast(err.message, 'err');
+      }
+    },
+    onConfirmPO: async (no) => {
+      await api.confirmPO(ctx(), no);
+      s.showToast('已确认订货', 'ok');
+      await refreshAll();
+    },
+    onPatchPrice: async (key, yuan) => {
+      try {
+        await api.patchPrice(ctx(), key, yuan);
+        s.showToast(`已补价 ¥${yuan}`, 'ok');
+        await refreshAll();
+      } catch (err: any) {
+        s.showToast(err.message, 'err');
+      }
+    },
+    onChangeBarcode: async (spuId, barcode) => {
+      try {
+        await api.changeBarcode(ctx(), spuId, barcode);
+        s.showToast(`条码已改为 ${barcode}`, 'ok');
+        await refreshAll();
+      } catch (err: any) {
+        s.showToast(err.message, 'err');
+      }
+    },
+    onPackShipment: async (no) => {
+      await api.packShipment(ctx(), no);
+      s.showToast('已打包', 'ok');
+      await refreshAll();
+    },
+    onDispatchShipment: async (no) => {
+      if (!s.online) {
+        s.showToast('已断网，请联网后发货', 'err');
+        return;
+      }
+      const res = await api.dispatchShipment(ctx(), no);
+      setLastReceipt(res.data.printSnapshot);
+      s.openModal('receipt', '电子小票', true);
+      await refreshAll();
+    },
+    onInspectAS: async (asNo, good) => {
+      await api.inspectAfterSales(ctx(), asNo, good);
+      s.showToast(good ? '良品已回库' : '已转入残次', 'ok');
+      await refreshAll();
+    },
+    onCloseAS: async (asNo) => {
+      await api.closeAfterSales(ctx(), asNo);
+      s.showToast('已结单', 'ok');
+      await refreshAll();
+    },
+    onRunAudit: async () => {
+      const res = await api.auditHealth(ctx());
+      setAuditResult(res.data);
+    },
+    onConfirmVoucher: async (channel, amountCents, ref) => {
+      if (!s.online) {
+        s.showToast('已断网，请联网后确认', 'err');
+        return;
+      }
+      await api.confirmVoucher(ctx(), { ref, channel, amountCents, direction: 'in_receipt' });
+      s.showToast(`已确认收款 ${formatCents(amountCents)}`, 'ok');
+      await refreshAll();
+    },
+    onReverseVoucher: async (no) => {
+      await api.reverseVoucher(ctx(), no);
+      s.showToast('已红字冲销', 'ok');
+      await refreshAll();
+    },
+  };
+
+  const asrQ = quota.asr ?? { remainingPct: 80, warning: false, tripped: false };
+  const probe = probeVoiceCapabilities();
+  const utts = ROLE_UTTERANCES[s.role] ?? [];
+
+  const renderInspectorBody = () => (
+    <div>
+      <div className="mb-3.5">
+        <div className="flex justify-between text-[11px] font-bold text-[var(--ink-3)] mb-1.5">
+          <span>切换角色（真实调用登录与 CAS 隔离）</span>
+          <span>{profile.label}</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {ROLE_ORDER.map((rk) => {
+            const p = ROLE_PROFILES[rk];
+            return (
+              <button
+                key={rk}
+                type="button"
+                onClick={() => void loginAs(rk)}
+                className={`min-h-[34px] px-2.5 rounded-lg border text-[12px] font-semibold text-left ${
+                  s.role === rk
+                    ? 'text-white border-transparent'
+                    : 'bg-[var(--card-soft)] border-[var(--border)] text-[var(--ink-2)]'
+                }`}
+                style={s.role === rk ? { background: p.accent } : undefined}
+              >
+                {p.label} <small className="opacity-75">{p.shortDesc}</small>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="mb-3.5">
+        <div className="text-[11px] font-bold text-[var(--ink-3)] mb-1.5">模拟说一句话（红框测越权拦截）</div>
+        <div className="flex flex-wrap gap-1.5">
+          {utts.map(([txt, , deny]) => (
+            <button
+              key={txt}
+              type="button"
+              onClick={() => void runUtterance(txt)}
+              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+                deny
+                  ? 'border-red-300 bg-red-50 text-red-800'
+                  : 'border-[var(--border)] bg-[var(--card-soft)] text-[var(--ink-2)]'
+              }`}
+            >
+              {txt}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mb-3.5">
+        <div className="text-[11px] font-bold text-[var(--ink-3)] mb-1.5">账套 / 网络 / 策略</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button type="button" onClick={() => s.setBookMode('prod')} className={`min-h-[34px] rounded-lg border text-[12px] font-semibold ${s.bookMode === 'prod' ? 'bg-[var(--ink)] text-white' : 'bg-[var(--card-soft)] border-[var(--border)]'}`}>正式账</button>
+          <button type="button" onClick={() => s.setBookMode('demo')} className={`min-h-[34px] rounded-lg border text-[12px] font-semibold ${s.bookMode === 'demo' ? 'bg-[var(--amber-soft)] text-[#92400E] border-amber-300' : 'bg-[var(--card-soft)] border-[var(--border)]'}`}>练习账</button>
+          <button type="button" onClick={() => s.setOnline(!s.online)} className={`min-h-[34px] rounded-lg border text-[12px] font-semibold ${s.online ? 'bg-[var(--ink)] text-white' : 'bg-[var(--rose-soft)] text-[var(--rose)] border-red-300'}`}>{s.online ? '在线' : '离线'}</button>
+          <button type="button" onClick={() => s.setAllowNeg(!s.allowNegativeStock)} className={`min-h-[34px] rounded-lg border text-[12px] font-semibold ${s.allowNegativeStock ? 'bg-[var(--amber-soft)] text-[#92400E]' : 'bg-[var(--card-soft)] border-[var(--border)]'}`}>负库存：{s.allowNegativeStock ? '允许' : '严禁'}</button>
+        </div>
+      </div>
+
+      <div className="mb-3.5">
+        <div className="text-[11px] font-bold text-[var(--ink-3)] mb-1.5">异常模拟与 §7.2 密度对比</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button type="button" onClick={() => void api.simulateQuota(ctx(), { remainingPct: 80 }).then((r) => setQuota(r.data))} className="min-h-[34px] rounded-lg border border-[var(--border)] bg-[var(--card-soft)] text-[12px] font-semibold">额度正常</button>
+          <button type="button" onClick={() => void api.simulateQuota(ctx(), { remainingPct: 20 }).then((r) => setQuota(r.data))} className="min-h-[34px] rounded-lg border border-amber-300 bg-[var(--amber-soft)] text-[#92400E] text-[12px] font-semibold">剩 20% 预警</button>
+          <button type="button" onClick={() => void api.simulateQuota(ctx(), { trip429: true }).then((r) => setQuota(r.data))} className="min-h-[34px] rounded-lg border border-red-300 bg-[var(--rose-soft)] text-[var(--rose)] text-[12px] font-semibold">语音熔断</button>
+          <button type="button" onClick={() => { s.setSimulate409(true); s.showToast('下次点确认入库将触发 409', 'warn'); }} className="min-h-[34px] rounded-lg border border-red-300 bg-[var(--rose-soft)] text-[var(--rose)] text-[12px] font-semibold">模拟冲突 409</button>
+          <button type="button" onClick={simulateSlowRace} className="min-h-[34px] rounded-lg border border-amber-300 bg-[var(--amber-soft)] text-[#92400E] text-[12px] font-semibold">慢返回拦截</button>
+          <button type="button" onClick={() => s.setEmptyGallery(!s.emptyGallery)} className="min-h-[34px] rounded-lg border border-[var(--border)] bg-[var(--card-soft)] text-[12px] font-semibold">{s.emptyGallery ? '恢复图库' : '空图库'}</button>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 mt-2">
+          {([['std', '标准4列'], ['compact', '紧凑5列'], ['wide', '横滑宽格']] as const).map(([k, l]) => (
+            <button key={k} type="button" onClick={() => s.setDensity(k)} className={`min-h-[32px] rounded-lg border text-[11.5px] font-semibold ${s.density === k ? 'bg-[var(--ink)] text-white' : 'bg-[var(--card-soft)] border-[var(--border)]'}`}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <details className="text-[11.5px] font-bold text-[var(--ink-2)]">
+        <summary className="cursor-pointer py-1">▸ 工程状态与脱敏轨迹（研发查验）</summary>
+        <div className="mt-2 bg-[#18181B] text-[#E4E4E7] rounded-xl p-2.5 font-mono text-[10.5px]">
+          <div className="flex flex-wrap gap-1.5 mb-2 text-[#FDBA74]">
+            <span className="bg-[#27272A] px-1.5 py-0.5 rounded">CAS={s.role}</span>
+            <span className="bg-[#27272A] px-1.5 py-0.5 rounded">FSM={s.draft.fsm}</span>
+            <span className="bg-[#27272A] px-1.5 py-0.5 rounded">rev={s.draft.draftRev}</span>
+            <span className="bg-[#27272A] px-1.5 py-0.5 rounded">token={s.draft.confirmToken ? 'valid' : 'null'}</span>
+            <span className="bg-[#27272A] px-1.5 py-0.5 rounded">ASR={asrQ.remainingPct}%</span>
+          </div>
+          <div className="max-h-[115px] overflow-y-auto border-t border-[#3F3F46] pt-1.5 space-y-1">
+            {s.traces.map((t, i) => (
+              <div key={i} className="border-b border-dashed border-[#2E2E32] pb-0.5">
+                [{t.time}] <strong className="text-[#FDBA74]">{t.tag}</strong> {t.detail}
+              </div>
+            ))}
+          </div>
+        </div>
+      </details>
+    </div>
+  );
+
+  const curStyle = catalog.find((x) => x.id === s.draft.spuId) ?? catalog[0];
+  const draftSum = Object.values(s.draft.deltas).reduce((a, b) => a + (b || 0), 0);
+
+  return (
+    <div className="stage">
+      <input ref={fileInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void handlePhotoFile(e)} />
+      <div className="phone-frame">
+        <div className="phone-notch" />
+
+        {/* Minimal 1-row 46px Topbar */}
+        <header
+          className="h-[46px] px-3.5 bg-white border-b border-[var(--border)] flex items-center justify-between shrink-0 select-none"
+          onPointerDown={() => {
+            longPressTimer.current = window.setTimeout(() => s.openModal('diag', '排障信息', false), 600);
+          }}
+          onPointerUp={() => window.clearTimeout(longPressTimer.current)}
+          onPointerLeave={() => window.clearTimeout(longPressTimer.current)}
+        >
+          <div className="flex items-center gap-2">
+            <span className="w-[9px] h-[9px] rounded-full bg-[var(--role-accent)]" />
+            <span className="text-[14.5px] font-extrabold">{profile.label}</span>
+            <span className="w-px h-3 bg-[var(--border-strong)]" />
+            <button type="button" onClick={() => s.toggleStore()} className="text-[12.5px] font-semibold text-[var(--ink-2)] px-1 py-1 rounded">
+              {s.storeId === 'S1' ? '春熙店' : '荷花池'} ▾
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--rose)]">
+            {s.micState === 'recording' && (
+              <>
+                <span className="w-2 h-2 rounded-full bg-[var(--rose)] animate-pulse" />
+                在听
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* On-demand thin alert strips */}
+        {s.bookMode === 'demo' && (
+          <div className="flex items-center justify-between px-3.5 py-1.5 text-[11.5px] font-bold bg-[#FFF3C9] text-[#92400E] border-b border-[#F6D273] shrink-0">
+            <span>练习账 · 不影响正式库存</span>
+            <button
+              type="button"
+              onClick={async () => {
+                await api.resetDemo(ctx());
+                s.showToast('练习账已重置', 'ok');
+                await refreshAll();
+              }}
+              className="underline font-extrabold"
+            >
+              重置
+            </button>
+          </div>
+        )}
+        {!s.online && (
+          <div className="px-3.5 py-1.5 text-[11.5px] font-bold bg-[var(--rose-soft)] text-[#991B1B] border-b border-[#F7C1C1] shrink-0">
+            已断网 · 草稿仅存本机
+          </div>
+        )}
+        {asrQ.tripped && s.role !== 'observation-ops' && (
+          <div className="px-3.5 py-1.5 text-[11.5px] font-bold bg-[var(--rose-soft)] text-[#991B1B] border-b border-[#F7C1C1] shrink-0">
+            语音已暂停 · 请点底部“打字”
+          </div>
+        )}
+        {!asrQ.tripped && asrQ.warning && s.role !== 'observation-ops' && (
+          <div className="px-3.5 py-1.5 text-[11.5px] font-bold bg-[var(--amber-soft)] text-[#92400E] border-b border-[#F9D99B] shrink-0">
+            免费语音额剩 {asrQ.remainingPct}%
+          </div>
+        )}
+
+        {/* View Stack Bar */}
+        {s.viewStack.length > 0 && (
+          <div className="bg-[var(--ink)] text-white px-3.5 py-1.5 flex items-center justify-between text-[12px] font-semibold shrink-0">
+            <span>已暂存上一页</span>
+            <button type="button" onClick={() => s.popView()} className="text-[#FDBA74] font-bold">← 返回</button>
+          </div>
+        )}
+
+        {/* Light Segmented Tabs (hidden when single-tab role) */}
+        {profile.tabs.length > 1 && (
+          <div className="px-3.5 pt-2.5 pb-1 shrink-0">
+            <div className="flex gap-1 p-1 bg-[#ECEAE4] rounded-xl">
+              {profile.tabs.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => s.setActiveView(k)}
+                  className={`flex-1 min-h-[32px] rounded-[9px] text-[12.5px] font-bold transition ${
+                    s.activeView === k ? 'bg-white text-[var(--role-accent)] shadow-sm' : 'text-[var(--ink-2)]'
+                  }`}
+                >
+                  {profile.tabLabels[k]}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Main Scrollable View */}
+        <main className="flex-1 overflow-y-auto px-3.5 pt-2.5 pb-4">
+          {s.activeView === 'inbound' && <InboundView {...sharedProps} />}
+          {s.activeView === 'lookup' && <LookupView {...sharedProps} />}
+          {s.activeView === 'sales' && <SalesView {...sharedProps} />}
+          {s.activeView === 'buyer_po' && <BuyerView {...sharedProps} />}
+          {s.activeView === 'warehouse_ops' && <WarehouseOpsView {...sharedProps} />}
+          {s.activeView === 'finance' && <FinanceView {...sharedProps} />}
+          {s.activeView === 'audit_ledger' && <AuditLedgerView {...sharedProps} />}
+          {s.activeView === 'ops' && <OpsView {...sharedProps} />}
+        </main>
+
+        {s.subtitle && (
+          <div className="absolute left-3.5 right-3.5 bottom-[86px] bg-black/90 text-white rounded-xl px-3 py-2 text-[12.5px] z-40">
+            {s.subtitle}
+          </div>
+        )}
+        {s.toast && (
+          <div
+            className={`absolute left-4 right-4 top-[62px] text-white px-3 py-2 rounded-xl text-[12.5px] font-semibold text-center z-50 pointer-events-none ${
+              s.toast.tone === 'ok' ? 'bg-[#065F46]' : s.toast.tone === 'warn' ? 'bg-[#92400E]' : s.toast.tone === 'err' ? 'bg-[#991B1B]' : 'bg-[#18181B]'
+            }`}
+          >
+            {s.toast.msg}
+          </div>
+        )}
+
+        {/* Bottom Bar */}
+        {s.role === 'observation-ops' ? (
+          <footer className="bg-white border-t border-[var(--border)] px-4 py-2.5 flex items-center justify-between text-[12.5px] text-[var(--ink-3)] font-semibold shrink-0">
+            <span>只读运行观察模式</span>
+            <button type="button" onClick={() => s.openModal('more', '更多', false)} className="text-[var(--role-accent)] font-bold">更多</button>
+          </footer>
+        ) : (
+          <footer className="bg-white border-t border-[var(--border)] px-3 pt-1.5 pb-2.5 grid grid-cols-[1fr_1.2fr_1fr_1fr] items-end gap-1 shrink-0">
+            <button type="button" onClick={() => s.openModal('camera', '拍照找款', false)} className="min-h-[46px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold text-[var(--ink-2)]">
+              <svg className="w-[22px] h-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>
+              <span>拍照</span>
+            </button>
+            <div className="flex flex-col items-center -mt-4">
+              <button
+                type="button"
+                aria-label="说话"
+                onClick={() => {
+                  s.setMicState(asrQ.tripped ? 'tripped' : 'recording');
+                  s.openModal('mic', '说话输入', false);
+                }}
+                className={`w-[58px] h-[58px] rounded-full text-white flex items-center justify-center shadow-lg ${
+                  s.micState === 'recording' ? 'bg-[var(--rose)] mic-pulse' : asrQ.tripped ? 'bg-gray-400' : 'bg-[var(--role-accent)]'
+                }`}
+              >
+                <svg className="w-[25px] h-[25px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
+              </button>
+              <span className="text-[10px] font-bold mt-0.5" style={{ color: asrQ.tripped ? 'var(--ink-3)' : 'var(--role-accent)' }}>
+                {asrQ.tripped ? '已暂停' : profile.micLabel}
+              </span>
+            </div>
+            <button type="button" onClick={() => s.openModal('text', '打字或听写', false)} className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold ${asrQ.tripped ? 'text-[var(--amber)] font-extrabold' : 'text-[var(--ink-2)]'}`}>
+              <svg className="w-[22px] h-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="5" width="20" height="14" rx="2" /><line x1="7" y1="14" x2="17" y2="14" /></svg>
+              <span>打字</span>
+            </button>
+            <button type="button" onClick={() => s.openModal('more', '更多', false)} className="min-h-[46px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold text-[var(--ink-2)]">
+              <svg className="w-[22px] h-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+              <span>更多</span>
+            </button>
+          </footer>
+        )}
+
+        {/* Modal / Bottom Sheet */}
+        {s.modal && (
+          <div
+            className={`absolute inset-0 bg-black/45 z-50 flex justify-center ${s.modal.center ? 'items-center p-4' : 'items-end'}`}
+            onClick={handleCloseModal}
+          >
+            <div
+              className={`w-full bg-white flex flex-col overflow-hidden ${s.modal.center ? 'rounded-2xl max-h-[86%]' : 'rounded-t-[22px] max-h-[82%]'}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-[var(--border)] flex items-center justify-between font-extrabold text-[15px] shrink-0">
+                <span>{s.modal.title}</span>
+                <button type="button" onClick={handleCloseModal} className="w-[30px] h-[30px] rounded-full bg-[var(--bg)] text-[var(--ink-2)] text-[17px]">×</button>
+              </div>
+              <div ref={sheetBodyRef} className="p-4 overflow-y-auto flex-1">
+                {s.modal.type === 'inbound-confirm' && curStyle && (
+                  <div>
+                    <div className="font-extrabold text-[15px] mb-2">{curStyle.name}</div>
+                    {Object.entries(s.draft.deltas)
+                      .filter(([, q]) => q > 0)
+                      .map(([k, q]) => {
+                        const [c, , sz] = k.split('|');
+                        return (
+                          <div key={k} className="flex justify-between py-1 text-[13px]">
+                            <span className="text-[var(--ink-2)]">{c} · {sz}</span>
+                            <strong className="num">+{q} 件</strong>
+                          </div>
+                        );
+                      })}
+                    <div className="flex justify-between pt-2.5 mt-2 border-t border-[var(--border)] text-[15px]">
+                      <span>合计入库</span>
+                      <strong className="text-[var(--green)] num">+{draftSum} 件</strong>
+                    </div>
+                    {profile.canSeeCost && curStyle.costPriceCents && (
+                      <div className="flex justify-between py-1 text-[13px]">
+                        <span className="text-[var(--ink-2)]">估算金额</span>
+                        <strong className="num">{formatCents(draftSum * curStyle.costPriceCents)}</strong>
+                      </div>
+                    )}
+                    <div className="h-1 bg-amber-200 rounded-full overflow-hidden mt-3 mb-1">
+                      <div className="h-full bg-[var(--amber)] transition-all" style={{ width: `${guardPct}%` }} />
+                    </div>
+                    <div className="text-[11.5px] text-[var(--ink-3)] mb-3">{guardReady ? '可以确认入库了' : '正在核对，请稍候…'}</div>
+                    {s.draft.fsm === 'COMMITTING' ? (
+                      <button type="button" disabled className="w-full min-h-[46px] rounded-[13px] bg-[var(--green)] text-white font-bold opacity-60">正在入库…</button>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button type="button" onClick={handleCloseModal} className="min-h-[46px] rounded-[13px] border border-[var(--border-strong)] font-bold">回去改</button>
+                        <button type="button" onClick={() => void handleCommitInbound()} className="min-h-[46px] rounded-[13px] bg-[var(--green)] text-white font-bold">确认入库</button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {s.modal.type === 'mic' && (
+                  <div className="flex flex-col gap-2">
+                    {asrQ.tripped && (
+                      <div className="px-3 py-2 rounded-xl bg-[var(--rose-soft)] text-[#991B1B] text-[12px] font-semibold">
+                        免费语音已暂停，请改用底部“打字”输入
+                      </div>
+                    )}
+                    {utts.map(([txt, label, deny]) => (
+                      <button
+                        key={txt}
+                        type="button"
+                        onClick={() => {
+                          handleCloseModal();
+                          void runUtterance(txt);
+                        }}
+                        className={`min-h-[44px] px-3 rounded-xl border text-[13px] font-semibold flex justify-between items-center ${
+                          deny ? 'border-red-300 bg-red-50 text-red-900' : 'border-[var(--border)] bg-[var(--card-soft)]'
+                        }`}
+                      >
+                        <span>“{txt}”</span>
+                        <span className="text-[11px] opacity-70">{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {s.modal.type === 'text' && (
+                  <div>
+                    <textarea
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      placeholder="例：M 再加 2 件，或 XL 改为 1"
+                      className="w-full h-[90px] border border-[var(--border)] rounded-xl p-2.5 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = textInput.trim();
+                        setTextInput('');
+                        handleCloseModal();
+                        if (v) void runUtterance(v);
+                      }}
+                      className="w-full min-h-[46px] rounded-[13px] bg-[var(--role-accent)] text-white font-bold mt-2.5"
+                    >
+                      确定
+                    </button>
+                  </div>
+                )}
+
+                {s.modal.type === 'camera' && (
+                  <div className="flex flex-col gap-2">
+                    <button type="button" onClick={() => fileInputRef.current?.click()} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>打开系统相机 / 相册</span><span className="text-[11px] text-[var(--ink-3)]">压缩找款</span>
+                    </button>
+                    <button type="button" onClick={() => { handleCloseModal(); void handlePhotoSearch('similar'); }} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>拍相似黑裙找款</span><span className="text-[11px] text-[var(--ink-3)]">对比</span>
+                    </button>
+                    <button type="button" onClick={() => { handleCloseModal(); void handlePhotoSearch('blur'); }} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>拍模糊图测试</span><span className="text-[11px] text-[var(--ink-3)]">降级</span>
+                    </button>
+                  </div>
+                )}
+
+                {s.modal.type === 'zoom' && curStyle && (
+                  <div>
+                    <div className="h-[280px] rounded-xl overflow-hidden bg-[#FAF9F6] border border-[var(--border)]">
+                      <GarmentSvg spuId={curStyle.id} />
+                    </div>
+                    <div className="mt-2.5 font-extrabold text-[15px]">{curStyle.name}</div>
+                    <div className="text-[12px] text-[var(--ink-3)]">{curStyle.tag} · {curStyle.supplier}</div>
+                  </div>
+                )}
+
+                {s.modal.type === 'clarify' && clarifyData && (
+                  <div>
+                    <div className="text-[14px] font-bold mb-3">{clarifyData.prompt}</div>
+                    <div className="flex flex-col gap-2">
+                      {(clarifyData.options ?? []).map((o: any, i: number) => (
+                        <button key={i} type="button" onClick={() => { handleCloseModal(); s.showToast(`已按“${o.label}”处理`, 'ok'); }} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                          <span>{o.label}</span><span className="text-[11px] text-[var(--ink-3)]">选这个</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {s.modal.type === 'party' && (
+                  <div className="flex flex-col gap-2">
+                    {parties.filter((x) => x.priceTier !== 'supplier').map((x) => (
+                      <button key={x.id} type="button" onClick={() => { setSelectedPartyId(x.id); handleCloseModal(); }} className="min-h-[48px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center text-left">
+                        <div><div>{x.name}</div><div className="text-[11px] text-[var(--ink-3)]">尾号 {x.tail}</div></div>
+                        <span className="text-[11px] text-[var(--ink-3)]">选</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {s.modal.type === 'receipt' && lastReceipt && (
+                  <div>
+                    <div className="bg-white border border-dashed border-zinc-400 rounded-xl p-3.5 font-mono text-[12px] leading-relaxed">
+                      <div className="text-center font-extrabold">出库小票</div>
+                      <hr className="border-t border-dashed border-zinc-400 my-2" />
+                      <div>单号：{lastReceipt.soNo}</div>
+                      <div>客户：{lastReceipt.party}</div>
+                      <hr className="border-t border-dashed border-zinc-400 my-2" />
+                      {(lastReceipt.items ?? []).map((it: any, i: number) => (
+                        <div key={i}>{it.color} {it.sizeRaw} × {it.qty} &nbsp;{formatCents(it.qty * lastReceipt.unitCents)}</div>
+                      ))}
+                      <hr className="border-t border-dashed border-zinc-400 my-2" />
+                      <div>合计：<strong>{formatCents(lastReceipt.netCents)}</strong></div>
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-3)] text-center mt-2">电子小票预览（打印方式待后续确认）</div>
+                    <button type="button" onClick={handleCloseModal} className="w-full min-h-[46px] rounded-[13px] bg-[var(--role-accent)] text-white font-bold mt-2.5">完成</button>
+                  </div>
+                )}
+
+                {s.modal.type === 'more' && (
+                  <div className="flex flex-col gap-2">
+                    <button type="button" onClick={() => s.openModal('m0', '真机能力自检（M0）', false)} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>真机录音/拍照探针</span><span className="text-[11px] text-[var(--ink-3)]">M0</span>
+                    </button>
+                    <button type="button" onClick={() => s.openModal('diag', '排障信息', false)} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>导出排障信息</span><span className="text-[11px] text-[var(--ink-3)]">已脱敏</span>
+                    </button>
+                    <button type="button" onClick={() => s.openModal('inspector', '演示控制台', false)} className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--card-soft)] font-semibold flex justify-between items-center">
+                      <span>演示与测试控制台</span><span className="text-[11px] text-[var(--ink-3)]">切换角色</span>
+                    </button>
+                  </div>
+                )}
+
+                {s.modal.type === 'm0' && (
+                  <div className="space-y-2 text-[13px]">
+                    <div className="flex justify-between"><span>HTTPS 安全上下文</span><strong>{probe.secureContext ? '是' : '否'}</strong></div>
+                    <div className="flex justify-between"><span>getUserMedia</span><strong>{probe.hasGetUserMedia ? '可用' : '不可用'}</strong></div>
+                    <div className="flex justify-between"><span>AudioWorklet</span><strong>{probe.hasAudioWorklet ? '可用' : '降级'}</strong></div>
+                    <div className="flex justify-between"><span>MediaRecorder</span><strong>{probe.hasMediaRecorder ? '可用' : '降级键盘'}</strong></div>
+                    <div className="text-[11px] text-[var(--ink-3)] break-all pt-2 border-t border-[var(--border)]">{probe.userAgent}</div>
+                  </div>
+                )}
+
+                {s.modal.type === 'diag' && (
+                  <div>
+                    <pre className="bg-[#18181B] text-[#E4E4E7] p-3 rounded-xl text-[11px] max-h-[240px] overflow-y-auto whitespace-pre-wrap">
+                      {JSON.stringify({ role: s.role, view: s.activeView, book: s.bookMode, online: s.online, traces: s.traces.slice(0, 8) }, null, 2)}
+                    </pre>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(JSON.stringify({ role: s.role, traces: s.traces.slice(0, 8) })).catch(() => {});
+                        s.showToast('已复制', 'ok');
+                      }}
+                      className="w-full min-h-[46px] rounded-[13px] bg-[var(--role-accent)] text-white font-bold mt-2.5"
+                    >
+                      复制
+                    </button>
+                  </div>
+                )}
+
+                {s.modal.type === 'inspector' && renderInspectorBody()}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <aside className="inspector">
+        <div className="flex items-baseline justify-between pb-3 border-b border-[var(--border)] mb-3.5">
+          <h1 className="text-[15px] font-extrabold m-0">演示控制台</h1>
+          <span className="text-[11px] text-[var(--ink-3)] font-semibold">左屏为极简手机界面</span>
+        </div>
+        {renderInspectorBody()}
+      </aside>
+    </div>
+  );
+};

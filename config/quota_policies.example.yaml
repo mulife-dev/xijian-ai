@@ -1,0 +1,28 @@
+# 分 Provider 多维免费额度策略配置（严禁写入密钥）
+# 密钥仅通过环境变量注入：
+#   XIJIAN_ASR_KEY / XIJIAN_EMBED_KEY / XIJIAN_VLM_KEY / XIJIAN_LLM_KEY
+providers:
+  asr:
+    unit: seconds          # seconds | requests | images | tokens
+    window: daily          # daily | monthly | total_pack
+    free_limit: 3600
+    hard_cap_pct: 0.90     # 默认在官方免费额度的 90% 安全线硬熔断，绝不自动升级付费
+    expires_at: ""
+  embed:
+    unit: images
+    window: monthly
+    free_limit: 5000
+    hard_cap_pct: 0.90
+    expires_at: ""
+  vlm:
+    unit: requests
+    window: monthly
+    free_limit: 1000
+    hard_cap_pct: 0.90
+    expires_at: ""
+  llm:
+    unit: tokens
+    window: daily
+    free_limit: 200000
+    hard_cap_pct: 0.90
+    expires_at: ""
