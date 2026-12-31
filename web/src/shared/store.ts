@@ -20,7 +20,7 @@ export interface ModalState {
     | 'more'
     | 'diag'
     | 'm0'
-    | 'inspector';
+    | 'account';
   title: string;
   center?: boolean;
   seq: number;
@@ -35,9 +35,6 @@ export interface AppState {
   warehouseId: string;
   online: boolean;
   allowNegativeStock: boolean;
-  density: 'std' | 'compact' | 'wide';
-  emptyGallery: boolean;
-  simulate409: boolean;
   micState: 'idle' | 'recording' | 'paused' | 'tripped';
   activeView: ViewKey;
   viewStack: ViewKey[];
@@ -53,9 +50,6 @@ export interface AppState {
   toggleStore: () => void;
   setOnline: (online: boolean) => void;
   setAllowNeg: (v: boolean) => void;
-  setDensity: (d: 'std' | 'compact' | 'wide') => void;
-  setEmptyGallery: (v: boolean) => void;
-  setSimulate409: (v: boolean) => void;
   setMicState: (m: AppState['micState']) => void;
   setActiveView: (v: ViewKey) => void;
   pushView: (v: ViewKey) => boolean;
@@ -98,9 +92,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   warehouseId: 'W1',
   online: true,
   allowNegativeStock: false,
-  density: 'std',
-  emptyGallery: false,
-  simulate409: false,
   micState: 'idle',
   activeView: 'inbound',
   viewStack: [],
@@ -147,9 +138,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setOnline: (online) => set({ online }),
   setAllowNeg: (allowNegativeStock) => set({ allowNegativeStock }),
-  setDensity: (density) => set({ density }),
-  setEmptyGallery: (emptyGallery) => set({ emptyGallery }),
-  setSimulate409: (simulate409) => set({ simulate409 }),
   setMicState: (micState) => set({ micState }),
 
   setActiveView: (v) => {

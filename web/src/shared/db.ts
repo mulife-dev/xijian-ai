@@ -37,19 +37,27 @@ export async function saveLocalDraft(
   draft: InboundDraft,
   synced: boolean,
 ): Promise<void> {
-  const key = `${bookMode}|${storeId}|${warehouseId}`;
-  await localDB.drafts.put({ key, draft, synced, archived: false, updatedAt: Date.now() });
+  try {
+    const key = `${bookMode}|${storeId}|${warehouseId}`;
+    await localDB.drafts.put({ key, draft, synced, archived: false, updatedAt: Date.now() });
+  } catch {
+    // Ignore storage errors in restricted iframe or privacy browsing modes.
+  }
 }
 
 export async function archiveOldLocalDrafts(maxAgeMs = 7 * 24 * 60 * 60 * 1000): Promise<number> {
-  const cutoff = Date.now() - maxAgeMs;
-  const olds = await localDB.drafts.where('updatedAt').below(cutoff).toArray();
-  let n = 0;
-  for (const row of olds) {
-    if (!row.archived) {
-      await localDB.drafts.update(row.key, { archived: true });
-      n++;
+  try {
+    const cutoff = Date.now() - maxAgeMs;
+    const olds = await localDB.drafts.where('updatedAt').below(cutoff).toArray();
+    let n = 0;
+    for (const row of olds) {
+      if (!row.archived) {
+        await localDB.drafts.update(row.key, { archived: true });
+        n++;
+      }
     }
+    return n;
+  } catch {
+    return 0;
   }
-  return n;
 }

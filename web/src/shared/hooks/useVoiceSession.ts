@@ -24,11 +24,11 @@ export function probeVoiceCapabilities(): VoiceProbeInfo {
 }
 
 /**
- * Manages duplex voice WebSocket connection, visibilitychange safe pause
- * (protecting iOS Safari / WeChat WebView AudioContext suspension), and
- * optimistic draft_rev context sync.
+ * Manages lazy duplex voice WebSocket connection (connects only when voice input is active),
+ * visibilitychange safe pause (protecting iOS Safari / WeChat WebView AudioContext suspension),
+ * and optimistic draft_rev context sync. Falls back gracefully to HTTP /api/xijian/v1/nlu/parse.
  */
-export function useVoiceSession(onPatch: (msg: any) => void) {
+export function useVoiceSession(onPatch: (msg: any) => void, enabled: boolean) {
   const wsRef = useRef<WebSocket | null>(null);
   const token = useAppStore((s) => s.token);
   const draftId = useAppStore((s) => s.draft.draftId);
@@ -49,30 +49,44 @@ export function useVoiceSession(onPatch: (msg: any) => void) {
   }, [setMicState, addTrace]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!enabled || !token) return;
+    let disposed = false;
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const url = `${proto}://${window.location.host}${appBasePath()}/api/xijian/v1/voice/ws?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'session_start', draft_id: draftId, draft_rev: draftRev, view_context: activeView }));
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data));
-        if (msg.type === 'draft_patch' || msg.type === 'error' || msg.type === 'quota_warning') {
-          onPatch(msg);
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(url);
+      wsRef.current = ws;
+      ws.onopen = () => {
+        if (disposed || !ws) return;
+        ws.send(JSON.stringify({ type: 'session_start', draft_id: draftId, draft_rev: draftRev, view_context: activeView }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'draft_patch' || msg.type === 'error' || msg.type === 'quota_warning') {
+            onPatch(msg);
+          }
+        } catch {
+          // ignore malformed frames
         }
-      } catch {
-        // ignore malformed frames
-      }
-    };
+      };
+      ws.onerror = () => {
+        // Graceful fallback to HTTP /api/xijian/v1/nlu/parse; avoid noisy console errors.
+      };
+    } catch {
+      wsRef.current = null;
+    }
     return () => {
-      ws.close();
+      disposed = true;
+      try {
+        ws?.close();
+      } catch {
+        // ignore close errors
+      }
       wsRef.current = null;
     };
-  }, [token]);
+  }, [enabled, token]);
 
   useEffect(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
