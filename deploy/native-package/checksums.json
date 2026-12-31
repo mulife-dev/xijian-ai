@@ -13,13 +13,13 @@
     },
     {
       "path": "deployment/native-runtime.json",
-      "digest": "sha256:d65c9b95688c96a152df9dd619ad19b836f7e7dd948cce6c9f641b5949c9c8bc",
-      "size": 7993
+      "digest": "sha256:85a7cb3f9d59fb2a47c82c3f4f66d9dffd786a66d2b207cd079546e852caf932",
+      "size": 7824
     },
     {
       "path": "orchestration.json",
-      "digest": "sha256:aa3554a074bcc2952240705f0df93173a7b9acd0f8709231a362a78b4467a3ed",
-      "size": 10450
+      "digest": "sha256:16372061e844bbc59515a8d7342cc3aaa8ab8fe2b2bd4f6b089cc2bfdbd36ed8",
+      "size": 7756
     },
     {
       "path": "package.json",

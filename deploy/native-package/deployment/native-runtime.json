@@ -40,7 +40,7 @@
       "required": true,
       "default": "https://example.invalid/cas",
       "valueFrom": "platformContext.casServiceEndpoint",
-      "pattern": "^https://[^\\s]+$",
+      "pattern": "^https?://[^\\s]+$",
       "description": "账号级 CAS 会话验证端点地址。"
     },
     "ledger-mode": {
@@ -80,11 +80,7 @@
         "key": "ledger-mode",
         "equals": "remote"
       },
-      "requiredWhen": {
-        "key": "ledger-mode",
-        "equals": "remote"
-      },
-      "description": "物理隔离的练习账远程账务底座地址。"
+      "description": "物理隔离的练习账远程账务底座地址（可选）。"
     },
     "draft-retention-days": {
       "type": "integer",
@@ -149,9 +145,7 @@
       "stopGracePeriodSeconds": 30,
       "readOnly": true,
       "tmpfs": [
-        "/tmp:rw,noexec,nosuid,size=64m",
-        "/var/app/temp:rw,noexec,nosuid,size=128m",
-        "/var/app/log:rw,noexec,nosuid,size=32m"
+        "/tmp:rw,noexec,nosuid,size=64m"
       ],
       "capDrop": [
         "ALL"
@@ -183,7 +177,7 @@
           "literal": "/var/app/data"
         },
         "XIJIAN_TEMP_DIR": {
-          "literal": "/var/app/temp"
+          "literal": "/var/app/data/media/tmp"
         },
         "XIJIAN_QUOTA_CONFIG": {
           "literal": "/var/app/defaults/quota_policies.yaml"

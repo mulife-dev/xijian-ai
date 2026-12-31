@@ -1,9 +1,9 @@
 # 细简AI（`xijian-ai`）原生应用部署包
 
 - 规范版本：`magic.deployment-package/v1`（`runtimeType`: `packaged-runtime`）
-- 包文件：`xijian-ai-0.1.0-rc.1-bundle.zip`（`9434` bytes）
+- 包文件：`xijian-ai-0.1.0-rc.1-bundle.zip`（`9187` bytes）
 - 校验文件：`xijian-ai-0.1.0-rc.1-bundle.zip.sha256`、`SHA256SUMS`
-- 包 SHA-256：`4aafc6443a0b50148a14b5e5fe6532f0a5480421d51b637bc6c10ce174690952`
+- 包 SHA-256：`10b1dac69c8dfc5e3db2a56e4c2a8beffeef8c2c2505ac671a28e1eed83397d6`
 - `applicationRef`：`xijian-ai`（UUID: `7c9e4a2b8f1d4c60a5e3b9d2c1f8a407`）
 - 清单 `releaseVersion`：`0.1.0`（Schema 强制严格三段数字版本）
 - 分发包版本：`0.1.0-rc.1`

@@ -266,6 +266,9 @@ def validate_tree(src_dir: Path, schema_dir: Path, errors: list[str]) -> dict[st
             tpath = t.split(":", 1)[0]
             if any(tpath == bad or tpath.startswith(bad + "/") for bad in ("/var/app/secret", "/etc", "/proc", "/sys", "/dev")):
                 errors.append(f"component {ckey} tmpfs overlaps forbidden path: {tpath}")
+            for dpath in dir_vals:
+                if tpath == dpath or tpath.startswith(dpath + "/") or dpath.startswith(tpath + "/"):
+                    errors.append(f"component {ckey} tmpfs {tpath} overlaps runtime.directories path {dpath}")
         for m in comp.get("mounts", []):
             vref = m["volumeRef"]
             if vref not in vols:
@@ -343,6 +346,10 @@ def validate_tree(src_dir: Path, schema_dir: Path, errors: list[str]) -> dict[st
             errors.append(f"tierRoleBindings.{tk}={rk!r} must be usage/namespace/humanAssignable/human")
 
     for prof in auth.get("profiles", []):
+        if prof.get("upgradePolicy") == "trackLatest":
+            errors.append(
+                f"profile {prof['key']} upgradePolicy='trackLatest' rejected by live cas.json preflight; leave profiles empty or pin"
+            )
         for rk in prof["roleRefs"]:
             role = roles.get(rk)
             if not role:
