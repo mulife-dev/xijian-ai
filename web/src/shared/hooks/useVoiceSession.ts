@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { appBasePath } from '../api';
 import { useAppStore } from '../store';
 
 export interface VoiceProbeInfo {
@@ -50,7 +51,7 @@ export function useVoiceSession(onPatch: (msg: any) => void) {
   useEffect(() => {
     if (!token) return;
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const url = `${proto}://${window.location.host}/api/xijian/v1/voice/ws?token=${encodeURIComponent(token)}`;
+    const url = `${proto}://${window.location.host}${appBasePath()}/api/xijian/v1/voice/ws?token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(url);
     wsRef.current = ws;
 

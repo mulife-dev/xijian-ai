@@ -1,0 +1,38 @@
+{
+  "apiVersion": "magic.application/v1",
+  "applicationRef": {
+    "uuid": "7c9e4a2b8f1d4c60a5e3b9d2c1f8a407",
+    "name": "xijian-ai"
+  },
+  "releaseRef": {
+    "application": "xijian-ai",
+    "version": "0.1.0"
+  },
+  "runtime": {
+    "application": {
+      "pkgPrefix": "xijianAi",
+      "icon": "assets/icon.png",
+      "catalog": "business",
+      "description": "细简AI：面向服装零售与批发门店的多模态语音/看图协同终端，内嵌极简七角色手机 H5 与伴生 Go BFF。",
+      "storageRequired": false
+    },
+    "listeners": [
+      {
+        "key": "http",
+        "protocol": "http",
+        "port": 8080,
+        "readyPath": "/health/ready"
+      }
+    ],
+    "directories": {
+      "config": "/var/app/config",
+      "data": "/var/app/data",
+      "log": "/var/app/log",
+      "temp": "/var/app/temp"
+    },
+    "configuration": {
+      "bindPort": "8080",
+      "basePath": "/xijian"
+    }
+  }
+}

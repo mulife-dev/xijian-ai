@@ -1,0 +1,123 @@
+{
+  "apiVersion": "magic.authorization-catalog/v1",
+  "entries": [
+    {
+      "ownerModule": "/modules/xijian-ai",
+      "version": "0.0.1",
+      "bindings": [
+        {
+          "scope": "xijian-ai.usage.read",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/",
+          "privilegeValue": 4,
+          "scene": "usage",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "workbench"
+        },
+        {
+          "scope": "xijian-ai.usage.sales.write",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/sales/",
+          "privilegeValue": 2,
+          "scene": "usage",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "sales"
+        },
+        {
+          "scope": "xijian-ai.usage.warehouse.write",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/drafts/",
+          "privilegeValue": 2,
+          "scene": "usage",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "warehouse"
+        },
+        {
+          "scope": "xijian-ai.usage.buyer.write",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/purchase-orders/",
+          "privilegeValue": 2,
+          "scene": "usage",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "buyer"
+        },
+        {
+          "scope": "xijian-ai.usage.finance.write",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/vouchers/",
+          "privilegeValue": 2,
+          "scene": "usage",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "finance"
+        },
+        {
+          "scope": "xijian-ai.operations.observe.read",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/ops/",
+          "privilegeValue": 4,
+          "scene": "operations",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "ops"
+        },
+        {
+          "scope": "xijian-ai.management.admin.read",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/admin/",
+          "privilegeValue": 4,
+          "scene": "management",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "admin"
+        },
+        {
+          "scope": "xijian-ai.management.admin.write",
+          "audience": "api://xijian-ai",
+          "privilegeModule": "/modules/xijian-ai",
+          "privilegePath": "/xijian/api/xijian/v1/admin/",
+          "privilegeValue": 2,
+          "scene": "management",
+          "namespaceMode": "namespace",
+          "targetMode": "managed",
+          "subjectKinds": [
+            "human"
+          ],
+          "resourceKey": "admin"
+        }
+      ]
+    }
+  ]
+}

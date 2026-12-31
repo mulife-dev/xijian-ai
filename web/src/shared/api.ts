@@ -25,6 +25,18 @@ export function makeIdemKey(): string {
   return 'idem-' + Date.now().toString(36) + '-' + Math.random().toString(16).slice(2, 8);
 }
 
+export function resolveAppBasePath(pathname: string): string {
+  if (pathname === '/xijian' || pathname.startsWith('/xijian/')) {
+    return '/xijian';
+  }
+  return '';
+}
+
+export function appBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  return resolveAppBasePath(window.location.pathname);
+}
+
 async function request<T>(
   ctx: ApiContext,
   method: string,
@@ -44,10 +56,10 @@ async function request<T>(
   if (ctx.token) headers.Authorization = `Bearer ${ctx.token}`;
   if (opts?.idempotencyKey) headers['X-Idempotency-Key'] = opts.idempotencyKey;
 
-  const res = await fetch(`/api/xijian/v1${path}`, {
+  const res = await fetch(`${appBasePath()}/api/xijian/v1${path}`, {
     method,
     headers,
-    credentials: 'include',
+    credentials: ctx.token ? 'omit' : 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

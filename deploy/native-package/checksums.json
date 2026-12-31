@@ -1,0 +1,45 @@
+{
+  "apiVersion": "magic.checksums/v1",
+  "files": [
+    {
+      "path": "assets/icon.png",
+      "digest": "sha256:70b5fa08ad063608fca9251083a5aea527253d7402188b3692e4398c7f4e1293",
+      "size": 1945
+    },
+    {
+      "path": "deployment/app.json",
+      "digest": "sha256:d37999cf2a9fa021e27331b36ba2dbc60348917f688af2c3f7c300a63ac320fb",
+      "size": 939
+    },
+    {
+      "path": "deployment/native-runtime.json",
+      "digest": "sha256:ca2bb4ea2333add88f5916c50274afaf80f7b4349579a817a70b6bb8de84df5a",
+      "size": 7988
+    },
+    {
+      "path": "orchestration.json",
+      "digest": "sha256:aa3554a074bcc2952240705f0df93173a7b9acd0f8709231a362a78b4467a3ed",
+      "size": 10450
+    },
+    {
+      "path": "package.json",
+      "digest": "sha256:66f006366ab1535717d744a8e187b10108daf5b90a996d8fff9d1af62a71a354",
+      "size": 344
+    },
+    {
+      "path": "release/authorization-catalog.json",
+      "digest": "sha256:c0ff1e411354f7e7b3bbd0866e5eee859c062bc933097678bb64ad2c5ce9f8ce",
+      "size": 3824
+    },
+    {
+      "path": "release/image.json",
+      "digest": "sha256:c187cda40651f760d86ba8b691bc38ae89491a60320d861575bf3eadaf5bcc0e",
+      "size": 190
+    },
+    {
+      "path": "release/release.json",
+      "digest": "sha256:09915bdbbc294abfb3ce2f449dd97b64690a6207fbcad8bec207d1849f665452",
+      "size": 352
+    }
+  ]
+}

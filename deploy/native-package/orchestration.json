@@ -1,0 +1,362 @@
+{
+  "apiVersion": "magic.deployment-orchestration/v1",
+  "applicationRef": {
+    "uuid": "7c9e4a2b8f1d4c60a5e3b9d2c1f8a407",
+    "name": "xijian-ai"
+  },
+  "authorization": {
+    "namespaceKey": "target",
+    "namespaceDescription": "细简AI门店协同终端业务与工作负载身份",
+    "namespaceStatus": "enabled",
+    "tierRoleBindings": {
+      "viewer": "xijian-readonly-auditor",
+      "editor": "xijian-retail-sales",
+      "manager": "xijian-store-owner"
+    },
+    "initialAdminRoleRefs": [
+      "xijian-admin"
+    ],
+    "accounts": [],
+    "roles": [
+      {
+        "key": "xijian-store-owner",
+        "name": "店主（全权）",
+        "group": "xijian-ai",
+        "description": "拥有细简AI全部业务读写与确认权限，可见进价与成本。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read",
+            "xijian-ai.usage.sales.write",
+            "xijian-ai.usage.warehouse.write",
+            "xijian-ai.usage.buyer.write",
+            "xijian-ai.usage.finance.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-buyer",
+        "name": "买手",
+        "group": "xijian-ai",
+        "description": "维护款式档案、采购确认、后补进价与条码查询。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read",
+            "xijian-ai.usage.buyer.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-retail-sales",
+        "name": "零售销售",
+        "group": "xijian-ai",
+        "description": "仅支持开单占货、退换申请与查款；出口严格屏蔽进价与批发价。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read",
+            "xijian-ai.usage.sales.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-warehouse-keeper",
+        "name": "仓库与理货",
+        "group": "xijian-ai",
+        "description": "主管边拆边录增量入库、打包发货、退货验货与健康巡检。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read",
+            "xijian-ai.usage.warehouse.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-finance-auditor",
+        "name": "财务",
+        "group": "xijian-ai",
+        "description": "主管人工收付款核销、红字冲销、后补进价与售后结单。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read",
+            "xijian-ai.usage.finance.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-readonly-auditor",
+        "name": "只读审计员",
+        "group": "xijian-ai",
+        "description": "全只读查款与台账核对，禁止任何写操作。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.usage.read"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-observation-ops",
+        "name": "运行观察员",
+        "group": "xijian-ai-operations",
+        "description": "仅观察配额、运行状态与脱敏诊断轨迹，禁止读写业务单据。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.operations.observe.read"
+          ]
+        },
+        "scene": "operations",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "xijian-admin",
+        "name": "细简AI管理员",
+        "group": "xijian-ai-management",
+        "description": "管理细简AI应用级配置与运行参数。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "xijian-ai.management.admin.read",
+            "xijian-ai.management.admin.write"
+          ]
+        },
+        "scene": "management",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "human"
+        ],
+        "humanAssignable": true
+      },
+      {
+        "key": "identity-xijian-bff-service",
+        "name": "xijian-bff-service",
+        "group": "application",
+        "description": "伴生 BFF 访问受控文件服务的受限工作负载身份。",
+        "privilegeSource": {
+          "kind": "scopeRefs",
+          "refs": [
+            "magicfile.operations.upload-references.read",
+            "magicfile.operations.upload-references.write"
+          ]
+        },
+        "scene": "usage",
+        "namespaceMode": "namespace",
+        "subjectKinds": [
+          "service"
+        ],
+        "humanAssignable": false
+      }
+    ],
+    "profiles": [
+      {
+        "key": "store-owner",
+        "name": "店主（全权）",
+        "description": "细简AI店主全权限账号模板",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-store-owner"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "buyer",
+        "name": "买手",
+        "description": "细简AI买手岗位账号模板",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-buyer"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "retail-sales",
+        "name": "零售销售",
+        "description": "细简AI零售销售岗位账号模板（严禁进价外泄）",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-retail-sales"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "warehouse-keeper",
+        "name": "仓库与理货",
+        "description": "细简AI仓储理货岗位账号模板",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-warehouse-keeper"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "finance-auditor",
+        "name": "财务",
+        "description": "细简AI财务核销岗位账号模板",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-finance-auditor"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "readonly-auditor",
+        "name": "只读审计员",
+        "description": "细简AI只读审计账号模板",
+        "scene": "usage",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-readonly-auditor"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      },
+      {
+        "key": "observation-ops",
+        "name": "运行观察员",
+        "description": "细简AI运行观察账号模板",
+        "scene": "operations",
+        "applicableNamespaceClass": "all",
+        "subjectType": "account",
+        "roleRefs": [
+          "xijian-observation-ops"
+        ],
+        "status": "enabled",
+        "upgradePolicy": "trackLatest"
+      }
+    ],
+    "identities": [
+      {
+        "key": "xijian-bff-service",
+        "kind": "service",
+        "namespaceRef": "target",
+        "runtimeBinding": "identity-xijian-bff-service",
+        "credentialRef": "identity-xijian-bff-service",
+        "audiences": [
+          "api://magicfile"
+        ],
+        "scopeRefs": [
+          "magicfile.operations.upload-references.read",
+          "magicfile.operations.upload-references.write"
+        ],
+        "roleRefs": [
+          "identity-xijian-bff-service"
+        ],
+        "endpointRoleRefs": [
+          "identity-xijian-bff-service"
+        ]
+      },
+      {
+        "key": "xijian-web-spa",
+        "kind": "browser",
+        "namespaceRef": "target",
+        "runtimeBinding": "OAUTH_CLIENT_ID",
+        "credentialRef": "",
+        "audiences": [
+          "api://xijian-ai"
+        ],
+        "scopeRefs": [
+          "openid",
+          "profile",
+          "xijian-ai.usage.read",
+          "xijian-ai.usage.sales.write",
+          "xijian-ai.usage.warehouse.write",
+          "xijian-ai.usage.buyer.write",
+          "xijian-ai.usage.finance.write",
+          "xijian-ai.operations.observe.read",
+          "xijian-ai.management.admin.read",
+          "xijian-ai.management.admin.write"
+        ],
+        "roleRefs": [],
+        "endpointRoleRefs": [],
+        "redirectPaths": [
+          "/xijian/"
+        ]
+      }
+    ],
+    "runtimeSecurityBindings": []
+  },
+  "ingresses": [
+    {
+      "key": "web",
+      "visibility": "external",
+      "protocol": "http",
+      "hostnamePolicy": "targetNamespaceDefault",
+      "pathPrefix": "/xijian",
+      "target": {
+        "listenerRef": "http"
+      },
+      "pathHandling": "preserve",
+      "transportSecurity": "required",
+      "portal": {
+        "enabled": true,
+        "showName": "细简AI",
+        "icon": "assets/icon.png",
+        "category": "business",
+        "description": "服装零售与批发多模态语音/看图协同终端",
+        "launchPath": "/",
+        "openMode": "sameTab"
+      }
+    }
+  ],
+  "services": []
+}

@@ -1,0 +1,300 @@
+{
+  "apiVersion": "magic.native-runtime/v1",
+  "applicationRef": {
+    "uuid": "7c9e4a2b8f1d4c60a5e3b9d2c1f8a407",
+    "name": "xijian-ai"
+  },
+  "singleton": false,
+  "installationScope": "namespace",
+  "parameters": {
+    "target-namespace": {
+      "type": "string",
+      "label": "目标命名空间",
+      "required": true,
+      "default": "default",
+      "valueFrom": "platformContext.targetNamespace",
+      "pattern": "^[a-z0-9_-]{1,64}$",
+      "description": "应用部署的目标命名空间标识。"
+    },
+    "default-namespace": {
+      "type": "string",
+      "label": "平台默认空间",
+      "required": true,
+      "default": "panel",
+      "valueFrom": "platformContext.defaultNamespace",
+      "pattern": "^[a-z0-9_-]{1,64}$",
+      "description": "平台共享管理默认命名空间。"
+    },
+    "oauth-issuer": {
+      "type": "string",
+      "label": "OAuth 签发地址",
+      "required": true,
+      "default": "https://example.invalid",
+      "valueFrom": "platformContext.oauthIssuer",
+      "pattern": "^https://[^\\s/]+$",
+      "description": "平台对外公开的 OAuth2 PKCE 签发地址。"
+    },
+    "cas-service-endpoint": {
+      "type": "string",
+      "label": "CAS 鉴权端点",
+      "required": true,
+      "default": "https://example.invalid/cas",
+      "valueFrom": "platformContext.casServiceEndpoint",
+      "pattern": "^https://[^\\s]+$",
+      "description": "账号级 CAS 会话验证端点地址。"
+    },
+    "ledger-mode": {
+      "type": "string",
+      "label": "账务对接模式",
+      "required": true,
+      "default": "mock",
+      "enum": [
+        "mock",
+        "remote"
+      ],
+      "description": "mock 为离线演示双账套；remote 为远程对接独立正式/练习 ClearLedger 实例。"
+    },
+    "clearledger-prod-url": {
+      "type": "string",
+      "label": "正式账 ClearLedger 地址",
+      "required": false,
+      "default": "",
+      "pattern": "^(|https?://[^\\s]+)$",
+      "visibleWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "requiredWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "description": "正式账远程账务底座 HTTPS/HTTP 地址。"
+    },
+    "clearledger-demo-url": {
+      "type": "string",
+      "label": "练习账 ClearLedger 地址",
+      "required": false,
+      "default": "",
+      "pattern": "^(|https?://[^\\s]+)$",
+      "visibleWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "requiredWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "description": "物理隔离的练习账远程账务底座地址。"
+    },
+    "draft-retention-days": {
+      "type": "integer",
+      "label": "草稿保留天数",
+      "required": true,
+      "default": "7",
+      "min": 1,
+      "max": 90,
+      "description": "未确认草稿与临时图片自动归档/清理前的保留天数。"
+    },
+    "cookie-secure": {
+      "type": "boolean",
+      "label": "启用 Secure Cookie",
+      "required": true,
+      "default": "true",
+      "description": "HTTPS 生产环境建议保持 true。"
+    }
+  },
+  "install": {
+    "sections": [
+      {
+        "id": "platform",
+        "title": "平台接入",
+        "fields": [
+          "target-namespace",
+          "default-namespace",
+          "oauth-issuer",
+          "cas-service-endpoint"
+        ]
+      },
+      {
+        "id": "ledger",
+        "title": "账务底座对接",
+        "fields": [
+          "ledger-mode",
+          "clearledger-prod-url",
+          "clearledger-demo-url"
+        ]
+      },
+      {
+        "id": "runtime-policy",
+        "title": "运行策略",
+        "fields": [
+          "draft-retention-days",
+          "cookie-secure"
+        ]
+      }
+    ],
+    "constraints": []
+  },
+  "components": [
+    {
+      "key": "bff",
+      "image": {
+        "apiVersion": "magic.image/v1",
+        "reference": "ghcr.io/mulife-dev/xijian-ai",
+        "tag": "v0.1.0",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "user": "65532:65532",
+      "restart": "unless-stopped",
+      "stopGracePeriodSeconds": 30,
+      "readOnly": true,
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=64m",
+        "/var/app/temp:rw,noexec,nosuid,size=128m",
+        "/var/app/log:rw,noexec,nosuid,size=32m"
+      ],
+      "capDrop": [
+        "ALL"
+      ],
+      "networkScope": "runtime",
+      "mountRuntimeConfig": true,
+      "ports": [
+        {
+          "key": "http",
+          "port": 8080,
+          "protocol": "http"
+        }
+      ],
+      "readiness": {
+        "type": "http",
+        "portRef": "http",
+        "path": "/health/ready",
+        "timeoutSeconds": 3,
+        "retries": 15
+      },
+      "environment": {
+        "LISTENPORT": {
+          "literal": "8080"
+        },
+        "XIJIAN_BASE_PATH": {
+          "literal": "/xijian"
+        },
+        "XIJIAN_DATA_DIR": {
+          "literal": "/var/app/data"
+        },
+        "XIJIAN_TEMP_DIR": {
+          "literal": "/var/app/temp"
+        },
+        "XIJIAN_QUOTA_CONFIG": {
+          "literal": "/var/app/defaults/quota_policies.yaml"
+        },
+        "TARGET_NAMESPACE": {
+          "parameterRef": "target-namespace"
+        },
+        "DEFAULT_NAMESPACE": {
+          "parameterRef": "default-namespace"
+        },
+        "OAUTH_ISSUER": {
+          "parameterRef": "oauth-issuer"
+        },
+        "CAS_SERVICE_ENDPOINT": {
+          "parameterRef": "cas-service-endpoint"
+        },
+        "XIJIAN_LEDGER_MODE": {
+          "parameterRef": "ledger-mode"
+        },
+        "CLEARLEDGER_PROD_URL": {
+          "parameterRef": "clearledger-prod-url"
+        },
+        "CLEARLEDGER_DEMO_URL": {
+          "parameterRef": "clearledger-demo-url"
+        },
+        "XIJIAN_DRAFT_RETENTION_DAYS": {
+          "parameterRef": "draft-retention-days"
+        },
+        "XIJIAN_COOKIE_SECURE": {
+          "parameterRef": "cookie-secure"
+        },
+        "FILE_SERVICE_ENDPOINT": {
+          "dependencyOutputRef": {
+            "binding": "service-file",
+            "output": "endpoint"
+          }
+        },
+        "XIJIAN_AI_SECRETS_FILE": {
+          "dependencyOutputRef": {
+            "binding": "ai-provider-keys",
+            "output": "path"
+          }
+        },
+        "WORKLOAD_AUTH_SECRET_DIR": {
+          "literal": "/var/app/secret/runtime/authorization/identity-xijian-bff-service"
+        }
+      },
+      "mounts": [
+        {
+          "volumeRef": "bff-data",
+          "target": "/var/app/data"
+        }
+      ]
+    }
+  ],
+  "volumes": [
+    {
+      "key": "bff-data",
+      "backend": "localDirectory",
+      "scope": "component",
+      "consumers": [
+        "bff"
+      ],
+      "accessMode": "singleWriter",
+      "retainOnUninstall": true
+    }
+  ],
+  "dependencies": {
+    "service-file": {
+      "kind": "service",
+      "contract": "magic.file/v1",
+      "operations": [
+        "bound-files.read",
+        "bound-files.write"
+      ],
+      "consumers": [
+        "bff"
+      ],
+      "required": true,
+      "description": "受控款图与收付款凭证文件存储服务。"
+    },
+    "ai-provider-keys": {
+      "kind": "secret",
+      "format": "json",
+      "accept": ".json",
+      "inputModes": [
+        "upload",
+        "paste"
+      ],
+      "consumers": [
+        "bff"
+      ],
+      "required": true,
+      "description": "云端免费 AI 服务密钥 JSON（含 asrKey/embedKey/vlmKey/llmKey）；若仅使用零成本本地规则与系统键盘听写保底模式，可粘贴空对象 {}。"
+    }
+  },
+  "ingressTargets": [
+    {
+      "listenerKey": "http",
+      "componentRef": "bff",
+      "portRef": "http"
+    }
+  ],
+  "identityBindings": [
+    {
+      "key": "xijian-bff-service",
+      "runtimeBinding": "identity-xijian-bff-service",
+      "credentialRef": "identity-xijian-bff-service",
+      "consumers": [
+        "bff"
+      ]
+    }
+  ]
+}

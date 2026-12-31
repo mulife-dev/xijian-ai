@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveAppBasePath } from '../shared/api';
 import {
   ROLE_ORDER,
   ROLE_PROFILES,
@@ -86,5 +87,13 @@ describe('xijian-ai frontend core', () => {
     st.closeModal();
     expect(useAppStore.getState().modal).toBeNull();
     expect(useAppStore.getState().reqSeq).toBe(seq1 + 2);
+  });
+
+  it('resolves sub-path Ingress base path accurately', () => {
+    expect(resolveAppBasePath('/')).toBe('');
+    expect(resolveAppBasePath('/inbound')).toBe('');
+    expect(resolveAppBasePath('/xijian')).toBe('/xijian');
+    expect(resolveAppBasePath('/xijian/inbound')).toBe('/xijian');
+    expect(resolveAppBasePath('/xijian-other')).toBe('');
   });
 });

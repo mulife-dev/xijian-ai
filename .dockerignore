@@ -1,0 +1,13 @@
+.git
+web/node_modules
+data
+bin
+package
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+*.log
+internal/webembed/dist/index.html
+internal/webembed/dist/assets

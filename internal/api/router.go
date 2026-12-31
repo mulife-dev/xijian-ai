@@ -18,6 +18,15 @@ import (
 	"github.com/mulife-dev/xijian-ai/internal/webembed"
 )
 
+// SSOConfig holds non-secret platform OAuth2 PKCE and sub-path Ingress settings.
+type SSOConfig struct {
+	OAuthIssuer     string
+	OAuthClientID   string
+	TargetNamespace string
+	CASEndpoint     string
+	BasePath        string
+}
+
 // Server wires all BFF services and exposes /api/xijian/v1/* plus embedded SPA.
 type Server struct {
 	Sessions     *auth.SessionManager
@@ -29,11 +38,26 @@ type Server struct {
 	Embedder     ai.VisionEmbedProvider
 	VLM          ai.VLMProvider
 	CookieSecure bool
+	SSO          SSOConfig
+}
+
+func (s *Server) normalizedBasePath() string {
+	bp := strings.TrimSpace(s.SSO.BasePath)
+	if bp == "" {
+		return "/xijian"
+	}
+	if !strings.HasPrefix(bp, "/") {
+		bp = "/" + bp
+	}
+	return strings.TrimRight(bp, "/")
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health/ready", s.handleReady)
+	mux.HandleFunc("GET /health/live", s.handleReady)
 	mux.HandleFunc("GET /api/xijian/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/xijian/v1/auth/sso-config", s.handleSSOConfig)
 	mux.HandleFunc("POST /api/xijian/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/xijian/v1/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/xijian/v1/auth/me", s.requireAuth(s.handleMe))
@@ -85,7 +109,41 @@ func (s *Server) Handler() http.Handler {
 	// Embedded React SPA
 	mux.Handle("/", webembed.Handler())
 
-	return s.traceMiddleware(mux)
+	return s.basePathMiddleware(s.traceMiddleware(mux))
+}
+
+func (s *Server) basePathMiddleware(next http.Handler) http.Handler {
+	bp := s.normalizedBasePath()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bp != "" && bp != "/" {
+			if r.URL.Path == bp {
+				target := bp + "/"
+				if r.URL.RawQuery != "" {
+					target += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, target, http.StatusMovedPermanently)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, bp+"/") {
+				r2 := r.Clone(r.Context())
+				u := *r.URL
+				u.Path = strings.TrimPrefix(r.URL.Path, bp)
+				if u.Path == "" {
+					u.Path = "/"
+				}
+				if r.URL.RawPath != "" && strings.HasPrefix(r.URL.RawPath, bp+"/") {
+					u.RawPath = strings.TrimPrefix(r.URL.RawPath, bp)
+					if u.RawPath == "" {
+						u.RawPath = "/"
+					}
+				}
+				r2.URL = &u
+				next.ServeHTTP(w, r2)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) traceMiddleware(next http.Handler) http.Handler {
@@ -179,8 +237,41 @@ func (s *Server) logTrace(r *http.Request, role, tag, detail string) {
 	_ = s.Store.AppendTrace(bookOf(r), r.Header.Get("X-Trace-Id"), tag, safe)
 }
 
+func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
+	if s.Store == nil {
+		writeErr(w, http.StatusServiceUnavailable, "ERR_NOT_READY", "存储未就绪")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "app": "xijian-ai", "version": "0.1.0"})
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "app": "xijian-ai", "version": "1.3.0-m1"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "app": "xijian-ai", "version": "0.1.0"})
+}
+
+func (s *Server) handleSSOConfig(w http.ResponseWriter, _ *http.Request) {
+	enabled := s.SSO.OAuthIssuer != "" && s.SSO.OAuthClientID != ""
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ssoEnabled":           enabled,
+		"oauthIssuer":          s.SSO.OAuthIssuer,
+		"oauthClientId":        s.SSO.OAuthClientID,
+		"oauthClientNamespace": s.SSO.TargetNamespace,
+		"oauthAuthorizePath":   "/oauth/authorize",
+		"oauthTokenPath":       "/oauth/token",
+		"oauthScopes": []string{
+			"openid",
+			"profile",
+			"xijian-ai.usage.read",
+			"xijian-ai.usage.sales.write",
+			"xijian-ai.usage.warehouse.write",
+			"xijian-ai.usage.buyer.write",
+			"xijian-ai.usage.finance.write",
+			"xijian-ai.operations.observe.read",
+			"xijian-ai.management.admin.read",
+			"xijian-ai.management.admin.write",
+		},
+		"basePath": s.normalizedBasePath(),
+	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

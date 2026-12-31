@@ -15,6 +15,7 @@ import {
 import { archiveOldLocalDrafts, requestPersistentStorage, saveLocalDraft } from './shared/db';
 import { processCapturedFile } from './shared/hooks/usePhotoCapture';
 import { probeVoiceCapabilities, useVoiceSession } from './shared/hooks/useVoiceSession';
+import { listenHostMessages, notifyHostReady } from './shared/sso';
 import { useAppStore } from './shared/store';
 import { GarmentSvg } from './components/GarmentSvg';
 import {
@@ -98,11 +99,14 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [s.modal]);
 
-  // Boot: request persistent storage, archive old IndexedDB drafts, login default owner
+  // Boot: portal handshake, persistent storage, archive old IndexedDB drafts, login default owner
   useEffect(() => {
+    notifyHostReady('xijian-ai');
+    const disposeHost = listenHostMessages(() => {});
     void requestPersistentStorage();
     void archiveOldLocalDrafts();
     void loginAs('store-owner');
+    return disposeHost;
   }, []);
 
   const refreshAll = useCallback(async () => {

@@ -1,0 +1,10 @@
+{
+  "apiVersion": "magic.release/v1",
+  "applicationRef": {
+    "uuid": "7c9e4a2b8f1d4c60a5e3b9d2c1f8a407",
+    "name": "xijian-ai"
+  },
+  "version": "0.1.0",
+  "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "authorizationCatalogDigest": "c0ff1e411354f7e7b3bbd0866e5eee859c062bc933097678bb64ad2c5ce9f8ce"
+}

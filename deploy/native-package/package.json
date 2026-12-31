@@ -1,0 +1,13 @@
+{
+  "apiVersion": "magic.deployment-package/v1",
+  "applicationRef": {
+    "uuid": "7c9e4a2b8f1d4c60a5e3b9d2c1f8a407",
+    "name": "xijian-ai"
+  },
+  "releaseVersion": "0.1.0",
+  "icon": {
+    "path": "assets/icon.png",
+    "mediaType": "image/png",
+    "digest": "sha256:70b5fa08ad063608fca9251083a5aea527253d7402188b3692e4398c7f4e1293"
+  }
+}

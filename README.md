@@ -50,10 +50,40 @@ go build -o bin/xijian-ai ./cmd/xijian-ai
 | `auditor` | `readonly-auditor` |
 | `ops` | `observation-ops` |
 
+## 原生应用部署包（`magic.deployment-package/v1`）
+
+仓库同步定义了符合织新平台 `magic.deployment-package/v1`（`runtimeType: packaged-runtime`）规范的标准 9 文件原生应用包与生产级多阶段容器镜像：
+
+- **定义源目录**：`deploy/native-package/`（含 `assets/icon.png`、`release/{release,image,authorization-catalog}.json`、`deployment/{app,native-runtime}.json`、`orchestration.json`、`package.json`、`checksums.json`；不含任何密钥、`.env` 或环境绑定文件）。
+- **已构建候选包**：`package/xijian-ai-0.1.0-bundle.zip`、`package/SHA256SUMS`、`package/README.md`。
+- **容器镜像基线**：`Dockerfile`（`node:22-alpine` → `golang:1.23-alpine` `CGO_ENABLED=0` → `alpine:3.22.0`，非 root `65532:65532`、只读根文件系统、`capDrop: ALL`、`127.0.0.1:8080/health/ready` `HEALTHCHECK`、`/xijian` 子路径与 OAuth2 PKCE SSO 桥接）。
+- **角色与依赖**：映射 7 业务角色 + `xijian-admin` + `identity-xijian-bff-service`、7 个账号模板（`profiles`）、`browser` Public Client + `service` M2M 客户端、`service-file`（`magic.file/v1`）与 `ai-provider-keys`（支持粘贴 `{}` 降级零成本本地规则模式）。
+
+```bash
+# 1. 构建 OCI 容器镜像
+docker build -t ghcr.io/mulife-dev/xijian-ai:v0.1.0 .
+
+# 2. 推送镜像后锁定真实 OCI manifest digest 并重新确定性打包
+python3 tools/pack_native_package.py --image-digest sha256:<PUSHED_MANIFEST_DIGEST>
+
+# 3. 离线严格校验（Draft 2020-12 JSON Schema + 跨文件语义 + ZIP 0600 权限与确定性复打包）
+python3 tools/validate_native_package.py --schema-dir ../zhiweave-examples/specs/schemas/deployment-package/v1
+(cd package && sha256sum -c SHA256SUMS)
+
+# 4. 如本机已安装官方 CLI，可再用 package-check 复核
+package-check validate --format json package/xijian-ai-0.1.0-bundle.zip
+```
+
+> 注：仓库当前 `release/image.json` 预置占位摘要 `sha256:1111...`，正式上传部署至平台前请先推送镜像并使用 `--image-digest` 替换为真实不可变摘要。
+
 ## 对接真实 ClearLedger（`magicPlatform`）
 
 设置以下环境变量即可将 `LedgerAdapter` 从 Contract Mock 切换至远程 `MagicPlatformLedgerAdapter`：
 
+- `XIJIAN_LEDGER_MODE=remote`（或 `mock` 强制离线演示双账套）
 - `CLEARLEDGER_PROD_URL` / `CLEARLEDGER_DEMO_URL`
 - `XIJIAN_COOKIE_SECURE=true`（HTTPS 生产环境开启）
+- `XIJIAN_BASE_PATH=/xijian`（子路径 Ingress 入口，默认 `/xijian`）
+- `XIJIAN_AI_SECRETS_FILE`（可选 JSON 文件：`{"asrKey","embedKey","vlmKey","llmKey"}`，缺失或 `{}` 自动降级零成本保底模式）
+- `OAUTH_ISSUER` / `OAUTH_CLIENT_ID` / `TARGET_NAMESPACE` / `CAS_SERVICE_ENDPOINT`（平台 PKCE SSO 与 CAS 参数，经 `/api/xijian/v1/auth/sso-config` 暴露非敏感配置）
 - `XIJIAN_ASR_KEY` / `XIJIAN_EMBED_KEY` / `XIJIAN_VLM_KEY` / `XIJIAN_LLM_KEY`（绝不写入仓库）

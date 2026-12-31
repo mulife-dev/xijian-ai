@@ -179,3 +179,44 @@ func TestVoiceWebSocketProtocolAndFence(t *testing.T) {
 		t.Fatalf("expected CAS_DENIED_ACTION for retail-sales inbound voice command")
 	}
 }
+
+func TestReadinessSubPathAndSSOConfig(t *testing.T) {
+	srv, ts := newTestServer(t)
+
+	// Root readiness & liveness
+	for _, p := range []string{"/health/ready", "/health/live", "/xijian/health/ready", "/xijian/api/xijian/v1/health"} {
+		resp, body := doReq(t, "GET", ts.URL+p, "", "", nil)
+		if resp.StatusCode != 200 || !strings.Contains(body, `"status":"ok"`) {
+			t.Fatalf("GET %s expected 200 ok, got %d %s", p, resp.StatusCode, body)
+		}
+	}
+
+	// /xijian redirects 301 to /xijian/ preserving query string
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(ts.URL + "/xijian?foo=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != "/xijian/?foo=1" {
+		t.Fatalf("expected 301 to /xijian/?foo=1, got %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// SSO disabled by default
+	resp, body := doReq(t, "GET", ts.URL+"/api/xijian/v1/auth/sso-config", "", "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"ssoEnabled":false`) {
+		t.Fatalf("expected ssoEnabled:false, got %d %s", resp.StatusCode, body)
+	}
+
+	// SSO enabled when issuer and client ID are configured
+	srv.SSO = SSOConfig{
+		OAuthIssuer:     "https://auth.example.invalid",
+		OAuthClientID:   "client-xijian-spa",
+		TargetNamespace: "store-alpha",
+		BasePath:        "/xijian",
+	}
+	resp, body = doReq(t, "GET", ts.URL+"/xijian/api/xijian/v1/auth/sso-config", "", "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"ssoEnabled":true`) || !strings.Contains(body, `"oauthClientNamespace":"store-alpha"`) {
+		t.Fatalf("expected ssoEnabled:true with namespace, got %d %s", resp.StatusCode, body)
+	}
+}
