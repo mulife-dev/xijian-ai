@@ -66,15 +66,20 @@ docker build -t ghcr.io/mulife-dev/xijian-ai:v0.1.0 .
 # 2. 推送镜像后锁定真实 OCI manifest digest 并重新确定性打包
 python3 tools/pack_native_package.py --image-digest sha256:<PUSHED_MANIFEST_DIGEST>
 
-# 3. 离线严格校验（Draft 2020-12 JSON Schema + 跨文件语义 + ZIP 0600 权限与确定性复打包）
-python3 tools/validate_native_package.py --schema-dir ../zhiweave-examples/specs/schemas/deployment-package/v1
+# 3. 离线严格校验（默认使用仓内 deploy/schemas/deployment-package/v1/ 自包含 Schema）
+python3 -B tools/validate_native_package.py
 (cd package && sha256sum -c SHA256SUMS)
 
-# 4. 如本机已安装官方 CLI，可再用 package-check 复核
+# 4. 自动化发布（推荐）：推送 v* 标签（如 v0.1.0-rc.1）触发 GitHub Actions
+# 自动完成前端/Go 验证、推送 ghcr.io/mulife-dev/xijian-ai:<tag>、锁定真实 digest 重打包并发布 GitHub Release
+git tag -a v0.1.0-rc.1 -m "xijian-ai v0.1.0-rc.1"
+git push origin v0.1.0-rc.1
+
+# 5. 如本机已安装官方 CLI，可再用 package-check 复核
 package-check validate --format json package/xijian-ai-0.1.0-bundle.zip
 ```
 
-> 注：仓库当前 `release/image.json` 预置占位摘要 `sha256:1111...`，正式上传部署至平台前请先推送镜像并使用 `--image-digest` 替换为真实不可变摘要。
+> 注：仓库当前 `release/image.json` 预置占位摘要 `sha256:1111...`（标签 `v0.1.0-rc.1`）；推送 `v*` 标签后 GitHub Actions 会自动回填推送后的真实 OCI manifest digest 并作为 Release 附件输出。若手动部署，请先推送镜像并使用 `--image-digest` 替换。
 
 ## 对接真实 ClearLedger（`magicPlatform`）
 

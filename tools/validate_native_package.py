@@ -26,7 +26,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 PKG_SRC_DIR = ROOT / "deploy" / "native-package"
 OUT_DIR = ROOT / "package"
-DEFAULT_SCHEMA_DIR = ROOT.parent / "zhiweave-examples/specs/schemas/deployment-package/v1"
+DEFAULT_SCHEMA_DIR = ROOT / "deploy" / "schemas" / "deployment-package" / "v1"
 
 EXPECTED_FILES = {
     "package.json",

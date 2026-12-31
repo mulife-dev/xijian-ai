@@ -1,6 +1,6 @@
 {
   "apiVersion": "magic.image/v1",
   "reference": "ghcr.io/mulife-dev/xijian-ai",
-  "tag": "v0.1.0",
+  "tag": "v0.1.0-rc.1",
   "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 }

@@ -1,0 +1,174 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (e.g. v0.1.0-rc.1)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify and build frontend
+        run: |
+          cd web
+          npm ci
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Verify Go backend
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Install Python validation dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install jsonschema pillow
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [ -z "$TAG" ]; then
+            echo "ERROR: release tag is empty" >&2
+            exit 1
+          fi
+          NO_V="${TAG#v}"
+          PKG_VERSION="${NO_V%%-*}"
+          if ! printf '%s' "$PKG_VERSION" | grep -Eq '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'; then
+            echo "ERROR: derived package releaseVersion '$PKG_VERSION' from tag '$TAG' is not strict 3-part semver" >&2
+            exit 1
+          fi
+          IMAGE_REF="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          IS_PRE=false
+          case "$TAG" in
+            *-*) IS_PRE=true ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "image_ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OCI image
+        id: docker_build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image_ref }}:${{ steps.meta.outputs.tag }}
+
+      - name: Pin real image digest, repack, and validate native bundle
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.pkg_version }}
+          IMAGE_REF: ${{ steps.meta.outputs.image_ref }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+          IMAGE_DIGEST: ${{ steps.docker_build.outputs.digest }}
+        run: |
+          if ! printf '%s' "$IMAGE_DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "ERROR: invalid pushed image digest: '$IMAGE_DIGEST'" >&2
+            exit 1
+          fi
+          python3 -B tools/pack_native_package.py \
+            --version "$PKG_VERSION" \
+            --image-ref "$IMAGE_REF" \
+            --image-tag "$IMAGE_TAG" \
+            --image-digest "$IMAGE_DIGEST"
+          python3 -B tools/validate_native_package.py
+          (cd package && sha256sum -c SHA256SUMS)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PKG_VERSION: ${{ steps.meta.outputs.pkg_version }}
+          IMAGE_REF: ${{ steps.meta.outputs.image_ref }}
+          IMAGE_DIGEST: ${{ steps.docker_build.outputs.digest }}
+          IS_PRE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          BUNDLE="package/xijian-ai-${PKG_VERSION}-bundle.zip"
+          BUNDLE_SHA=$(sha256sum "$BUNDLE" | awk '{print $1}')
+          CAT_DIGEST=$(python3 -c 'import json; print(json.load(open("deploy/native-package/release/release.json"))["authorizationCatalogDigest"])')
+          cat > /tmp/release-notes.md <<EOF
+          ## 细简AI（xijian-ai）原生应用包 ${TAG}
+
+          - 包形态：\`magic.deployment-package/v1\`（\`runtimeType: packaged-runtime\`）
+          - 包清单 \`releaseVersion\`：\`${PKG_VERSION}\`（严格三段数字版本）
+          - 锁定镜像：\`${IMAGE_REF}:${TAG}@${IMAGE_DIGEST}\`
+          - 包文件：\`xijian-ai-${PKG_VERSION}-bundle.zip\`（SHA-256: \`${BUNDLE_SHA}\`）
+          - \`authorizationCatalogDigest\`：\`${CAT_DIGEST}\`（无前缀 64 位小写 hex）
+
+          ### 部署前提示
+
+          1. 下载前请校对 \`sha256sum -c SHA256SUMS\`；
+          2. 若目标部署节点拉取 \`${IMAGE_REF}\` 受限，请在 GitHub Packages 中调整该镜像可见性（或配置 GHCR 拉取凭据）；
+          3. 本包已通过 8 份 Draft 2020-12 Schema 与跨文件契约校验，若已安装官方 \`package-check\` 可执行 \`package-check validate --format json xijian-ai-${PKG_VERSION}-bundle.zip\` 复核。
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber \
+              "$BUNDLE" \
+              package/SHA256SUMS \
+              package/README.md
+            gh release edit "$TAG" --title "xijian-ai ${TAG}" --notes-file /tmp/release-notes.md
+          else
+            EXTRA_ARGS=""
+            if [ "$IS_PRE" = "true" ]; then
+              EXTRA_ARGS="--prerelease"
+            fi
+            gh release create "$TAG" $EXTRA_ARGS \
+              --title "xijian-ai ${TAG}" \
+              --notes-file /tmp/release-notes.md \
+              "$BUNDLE" \
+              package/SHA256SUMS \
+              package/README.md
+          fi
