@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PKG_SRC_DIR = ROOT / "deploy" / "native-package"
 FIXED_DT = (2026, 1, 1, 0, 0, 0)
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
+BUNDLE_VER_RE = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z.-]+)?$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 FORBIDDEN_PATHS = {
@@ -81,6 +82,7 @@ def pack(
     src_dir: Path,
     out_dir: Path,
     version: str | None = None,
+    bundle_version: str | None = None,
     image_ref: str | None = None,
     image_tag: str | None = None,
     image_digest: str | None = None,
@@ -97,6 +99,9 @@ def pack(
     final_version = version or app_doc["releaseRef"]["version"]
     if not SEMVER_RE.fullmatch(final_version):
         raise ValueError(f"Invalid 3-part release version (must omit 'v' prefix): {final_version!r}")
+    final_bundle_version = bundle_version or final_version
+    if not BUNDLE_VER_RE.fullmatch(final_bundle_version):
+        raise ValueError(f"Invalid bundle version (must omit 'v' prefix): {final_bundle_version!r}")
 
     if image_ref is not None:
         image_doc["reference"] = image_ref
@@ -173,28 +178,41 @@ def pack(
     }
     (src_dir / "checksums.json").write_bytes(dump_pretty(checksums_doc))
 
-    zip_name = f"{app_ref['name']}-{final_version}-bundle.zip"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for stale in out_dir.glob(f"{app_ref['name']}-*-bundle.zip*"):
+        if stale.is_file():
+            stale.unlink()
+
+    zip_name = f"{app_ref['name']}-{final_bundle_version}-bundle.zip"
+    sum_name = f"{zip_name}.sha256"
     zip_path = out_dir / zip_name
     zip_bytes = write_zip_deterministic(src_dir, zip_path, sorted(all_files + ["checksums.json"]))
     zip_hex = sha256_hex(zip_bytes)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "SHA256SUMS").write_text(f"{zip_hex}  {zip_name}\n", encoding="utf-8")
+    sum_line = f"{zip_hex}  {zip_name}\n"
+    (out_dir / sum_name).write_text(sum_line, encoding="utf-8")
+    (out_dir / "SHA256SUMS").write_text(sum_line, encoding="utf-8")
 
     readme = (
         f"# 细简AI（`{app_ref['name']}`）原生应用部署包\n\n"
         f"- 规范版本：`magic.deployment-package/v1`（`runtimeType`: `packaged-runtime`）\n"
         f"- 包文件：`{zip_name}`（`{len(zip_bytes)}` bytes）\n"
+        f"- 校验文件：`{sum_name}`、`SHA256SUMS`\n"
         f"- 包 SHA-256：`{zip_hex}`\n"
         f"- `applicationRef`：`{app_ref['name']}`（UUID: `{app_ref['uuid']}`）\n"
-        f"- `releaseVersion`：`{final_version}`\n"
+        f"- 清单 `releaseVersion`：`{final_version}`（Schema 强制严格三段数字版本）\n"
+        f"- 分发包版本：`{final_bundle_version}`\n"
         f"- 主镜像：`{image_doc['reference']}{(':' + image_doc['tag']) if image_doc.get('tag') else ''}`\n"
         f"- `imageDigest`：`{image_doc['digest']}`\n"
         f"- `authorizationCatalogDigest`：`{cat_hex}`（原始 64 位小写 hex，无前缀）\n"
         f"- 包内图标：`{icon_rel or 'none'}`\n\n"
+        "### 导入前校验\n\n"
+        "```bash\n"
+        f"sha256sum -c {sum_name}\n"
+        "```\n\n"
         "> **推送镜像后锁定真实摘要**：若上述 `imageDigest` 为占位摘要，请在推送 OCI 镜像至仓库后执行：\n"
         "> ```bash\n"
-        f"> python3 tools/pack_native_package.py --image-digest sha256:<PUSHED_MANIFEST_DIGEST>\n"
+        f"> python3 tools/pack_native_package.py --version {final_version} --bundle-version {final_bundle_version} --image-digest sha256:<PUSHED_MANIFEST_DIGEST>\n"
         "> python3 tools/validate_native_package.py\n"
         "> ```\n"
     )
@@ -208,6 +226,7 @@ def main() -> None:
     parser.add_argument("--src-dir", type=Path, default=PKG_SRC_DIR)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "package")
     parser.add_argument("--version", default=None)
+    parser.add_argument("--bundle-version", default=None, help="Distribution ZIP filename version (may include prerelease, e.g. 0.1.0-rc.1)")
     parser.add_argument("--image-ref", default=None)
     parser.add_argument("--image-tag", default=None)
     parser.add_argument("--image-digest", default=None)
@@ -216,6 +235,7 @@ def main() -> None:
         src_dir=args.src_dir,
         out_dir=args.output_dir,
         version=args.version,
+        bundle_version=args.bundle_version,
         image_ref=args.image_ref,
         image_tag=args.image_tag,
         image_digest=args.image_digest,

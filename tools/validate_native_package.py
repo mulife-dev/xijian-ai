@@ -392,20 +392,37 @@ def validate_tree(src_dir: Path, schema_dir: Path, errors: list[str]) -> dict[st
     return docs
 
 
-def validate_zip(zip_path: Path, src_dir: Path, sums_path: Path, errors: list[str]) -> None:
+def validate_zip(zip_path: Path, src_dir: Path, sums_path: Path, errors: list[str], app_name: str) -> None:
+    name_pat = re.compile(
+        rf"^{re.escape(app_name)}-(0|[1-9][0-9]{{0,8}})\.(0|[1-9][0-9]{{0,8}})\.(0|[1-9][0-9]{{0,8}})(?:-[0-9A-Za-z.-]+)?-bundle\.zip$"
+    )
+    if not name_pat.fullmatch(zip_path.name):
+        errors.append(f"bundle ZIP name does not match standard pattern: {zip_path.name!r}")
     if not zip_path.is_file():
         errors.append(f"bundle ZIP missing: {zip_path}")
         return
+    extra_zips = sorted(p.name for p in zip_path.parent.glob("*.zip") if p.name != zip_path.name)
+    if extra_zips:
+        errors.append(f"stale extra ZIP files found in {zip_path.parent}: {extra_zips}")
+
     zip_bytes = zip_path.read_bytes()
     actual_zip_hex = sha256_hex(zip_bytes)
+    expected_line = f"{actual_zip_hex}  {zip_path.name}"
 
     if not sums_path.is_file():
         errors.append(f"SHA256SUMS missing: {sums_path}")
     else:
-        expected_line = f"{actual_zip_hex}  {zip_path.name}"
         actual_line = sums_path.read_text(encoding="utf-8").strip()
         if actual_line != expected_line:
             errors.append(f"SHA256SUMS mismatch: {actual_line!r} != {expected_line!r}")
+
+    sidecar_sum = zip_path.parent / f"{zip_path.name}.sha256"
+    if not sidecar_sum.is_file():
+        errors.append(f"sidecar sha256 file missing: {sidecar_sum}")
+    else:
+        actual_sidecar = sidecar_sum.read_text(encoding="utf-8").strip()
+        if actual_sidecar != expected_line:
+            errors.append(f"{sidecar_sum.name} mismatch: {actual_sidecar!r} != {expected_line!r}")
 
     total_uncomp = 0
     total_comp = 0
@@ -462,10 +479,18 @@ def main() -> None:
 
     errors: list[str] = []
     docs = validate_tree(args.src_dir, args.schema_dir, errors)
+    zip_name = ""
     if "package.json" in docs:
         pkg = docs["package.json"]
-        zip_path = args.out_dir / f"{pkg['applicationRef']['name']}-{pkg['releaseVersion']}-bundle.zip"
-        validate_zip(zip_path, args.src_dir, args.out_dir / "SHA256SUMS", errors)
+        app_name = pkg["applicationRef"]["name"]
+        sums_path = args.out_dir / "SHA256SUMS"
+        if sums_path.is_file():
+            first_line = sums_path.read_text(encoding="utf-8").strip().splitlines()
+            if first_line and "  " in first_line[0]:
+                zip_name = first_line[0].split("  ", 1)[1].strip()
+        if not zip_name:
+            zip_name = f"{app_name}-{pkg['releaseVersion']}-bundle.zip"
+        validate_zip(args.out_dir / zip_name, args.src_dir, sums_path, errors, app_name)
 
     if errors:
         print(f"VALIDATION FAILED ({len(errors)} issues):", file=sys.stderr)
@@ -478,7 +503,7 @@ def main() -> None:
     orch = docs["orchestration.json"]
     print(
         f"VALIDATION PASSED: app={pkg['applicationRef']['name']} version={pkg['releaseVersion']} "
-        f"files={len(EXPECTED_FILES)} schemas={len(SCHEMA_MAP)} "
+        f"bundle={zip_name} files={len(EXPECTED_FILES)} schemas={len(SCHEMA_MAP)} "
         f"roles={len(orch['authorization']['roles'])} profiles={len(orch['authorization']['profiles'])} "
         f"identities={len(orch['authorization']['identities'])} "
         f"catalogDigest={rel_doc['authorizationCatalogDigest'][:12]}...; ZIP & SHA256SUMS deterministic."

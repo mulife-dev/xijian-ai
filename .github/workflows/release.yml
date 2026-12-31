@@ -71,9 +71,14 @@ jobs:
             exit 1
           fi
           NO_V="${TAG#v}"
+          BUNDLE_VERSION="${NO_V}"
           PKG_VERSION="${NO_V%%-*}"
           if ! printf '%s' "$PKG_VERSION" | grep -Eq '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'; then
             echo "ERROR: derived package releaseVersion '$PKG_VERSION' from tag '$TAG' is not strict 3-part semver" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$BUNDLE_VERSION" | grep -Eq '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-[0-9A-Za-z.-]+)?$'; then
+            echo "ERROR: derived bundle version '$BUNDLE_VERSION' from tag '$TAG' is invalid" >&2
             exit 1
           fi
           IMAGE_REF="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
@@ -83,6 +88,7 @@ jobs:
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "pkg_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
           echo "image_ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
 
@@ -111,6 +117,7 @@ jobs:
       - name: Pin real image digest, repack, and validate native bundle
         env:
           PKG_VERSION: ${{ steps.meta.outputs.pkg_version }}
+          BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
           IMAGE_REF: ${{ steps.meta.outputs.image_ref }}
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
           IMAGE_DIGEST: ${{ steps.docker_build.outputs.digest }}
@@ -121,45 +128,56 @@ jobs:
           fi
           python3 -B tools/pack_native_package.py \
             --version "$PKG_VERSION" \
+            --bundle-version "$BUNDLE_VERSION" \
             --image-ref "$IMAGE_REF" \
             --image-tag "$IMAGE_TAG" \
             --image-digest "$IMAGE_DIGEST"
           python3 -B tools/validate_native_package.py
-          (cd package && sha256sum -c SHA256SUMS)
+          (cd package && sha256sum -c "xijian-ai-${BUNDLE_VERSION}-bundle.zip.sha256" && sha256sum -c SHA256SUMS)
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
           PKG_VERSION: ${{ steps.meta.outputs.pkg_version }}
+          BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
           IMAGE_REF: ${{ steps.meta.outputs.image_ref }}
           IMAGE_DIGEST: ${{ steps.docker_build.outputs.digest }}
           IS_PRE: ${{ steps.meta.outputs.is_prerelease }}
         run: |
-          BUNDLE="package/xijian-ai-${PKG_VERSION}-bundle.zip"
+          ZIP_NAME="xijian-ai-${BUNDLE_VERSION}-bundle.zip"
+          SUM_NAME="${ZIP_NAME}.sha256"
+          BUNDLE="package/${ZIP_NAME}"
+          SUM_FILE="package/${SUM_NAME}"
           BUNDLE_SHA=$(sha256sum "$BUNDLE" | awk '{print $1}')
           CAT_DIGEST=$(python3 -c 'import json; print(json.load(open("deploy/native-package/release/release.json"))["authorizationCatalogDigest"])')
           cat > /tmp/release-notes.md <<EOF
           ## 细简AI（xijian-ai）原生应用包 ${TAG}
 
           - 包形态：\`magic.deployment-package/v1\`（\`runtimeType: packaged-runtime\`）
-          - 包清单 \`releaseVersion\`：\`${PKG_VERSION}\`（严格三段数字版本）
+          - 发布包名：\`${ZIP_NAME}\`（SHA-256: \`${BUNDLE_SHA}\`）
+          - 校验文件：\`${SUM_NAME}\`
+          - 包清单 \`releaseVersion\`：\`${PKG_VERSION}\`（Schema 强制严格三段数字版本）
           - 锁定镜像：\`${IMAGE_REF}:${TAG}@${IMAGE_DIGEST}\`
-          - 包文件：\`xijian-ai-${PKG_VERSION}-bundle.zip\`（SHA-256: \`${BUNDLE_SHA}\`）
           - \`authorizationCatalogDigest\`：\`${CAT_DIGEST}\`（无前缀 64 位小写 hex）
 
           ### 部署前提示
 
-          1. 下载前请校对 \`sha256sum -c SHA256SUMS\`；
+          1. 下载前请校对 \`sha256sum -c ${SUM_NAME}\`；
           2. 若目标部署节点拉取 \`${IMAGE_REF}\` 受限，请在 GitHub Packages 中调整该镜像可见性（或配置 GHCR 拉取凭据）；
-          3. 本包已通过 8 份 Draft 2020-12 Schema 与跨文件契约校验，若已安装官方 \`package-check\` 可执行 \`package-check validate --format json xijian-ai-${PKG_VERSION}-bundle.zip\` 复核。
+          3. 本包已通过 8 份 Draft 2020-12 Schema 与跨文件契约校验，若已安装官方 \`package-check\` 可执行 \`package-check validate --format json ${ZIP_NAME}\` 复核。
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
               "$BUNDLE" \
-              package/SHA256SUMS \
-              package/README.md
+              "$SUM_FILE"
             gh release edit "$TAG" --title "xijian-ai ${TAG}" --notes-file /tmp/release-notes.md
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+              if [ -n "$asset" ] && [ "$asset" != "$ZIP_NAME" ] && [ "$asset" != "$SUM_NAME" ]; then
+                echo "Deleting stale release asset: $asset"
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done
           else
             EXTRA_ARGS=""
             if [ "$IS_PRE" = "true" ]; then
@@ -169,6 +187,5 @@ jobs:
               --title "xijian-ai ${TAG}" \
               --notes-file /tmp/release-notes.md \
               "$BUNDLE" \
-              package/SHA256SUMS \
-              package/README.md
+              "$SUM_FILE"
           fi
