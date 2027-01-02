@@ -219,4 +219,11 @@ func TestReadinessSubPathAndSSOConfig(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, `"ssoEnabled":true`) || !strings.Contains(body, `"oauthClientNamespace":"store-alpha"`) {
 		t.Fatalf("expected ssoEnabled:true with namespace, got %d %s", resp.StatusCode, body)
 	}
+
+	// Dynamic stores endpoint
+	tok := login(t, ts.URL, "owner")
+	resp, body = doReq(t, "GET", ts.URL+"/api/xijian/v1/stores", tok, "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"storeId":"S1"`) || !strings.Contains(body, `"ledgerMode":"mock"`) {
+		t.Fatalf("expected stores response, got %d %s", resp.StatusCode, body)
+	}
 }

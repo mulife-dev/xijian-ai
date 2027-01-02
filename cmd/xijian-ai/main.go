@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -63,6 +64,53 @@ func loadOptionalAISecrets(path string) int {
 	return count
 }
 
+// loadOptionalRuntimeTOML reads non-secret key=value settings from /var/app/config/application.toml
+// without overriding explicit environment variables.
+func loadOptionalRuntimeTOML(path string) map[string]string {
+	out := map[string]string{}
+	f, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	section := ""
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(line[:idx]))
+		v := strings.TrimSpace(line[idx+1:])
+		if i := strings.Index(v, " #"); i >= 0 {
+			v = strings.TrimSpace(v[:i])
+		}
+		v = strings.Trim(v, `"'`)
+		if section != "" {
+			out[section+"."+k] = v
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 func parseRetentionDays(raw string) int {
 	days := 7
 	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
@@ -83,9 +131,11 @@ func main() {
 	quotaCfgPath := flag.String("quota-config", "", "YAML quota policy config file")
 	flag.Parse()
 
+	rtCfg := loadOptionalRuntimeTOML("/var/app/config/application.toml")
+
 	if envAddr := os.Getenv("XIJIAN_ADDR"); envAddr != "" {
 		*addr = envAddr
-	} else if lp := strings.TrimSpace(os.Getenv("LISTENPORT")); lp != "" {
+	} else if lp := firstNonEmpty(os.Getenv("LISTENPORT"), rtCfg["bindport"]); lp != "" {
 		*addr = ":" + lp
 	}
 	if envData := os.Getenv("XIJIAN_DATA_DIR"); envData != "" {
@@ -125,14 +175,26 @@ func main() {
 
 	ledgerMode := strings.ToLower(strings.TrimSpace(os.Getenv("XIJIAN_LEDGER_MODE")))
 	prodURL := strings.TrimSpace(os.Getenv("CLEARLEDGER_PROD_URL"))
+	demoURL := strings.TrimSpace(os.Getenv("CLEARLEDGER_DEMO_URL"))
+	insecureTLS := strings.EqualFold(strings.TrimSpace(os.Getenv("CLEARLEDGER_INSECURE_TLS")), "true")
 	var adapter ledger.LedgerAdapter
 	if ledgerMode == "mock" {
+		ledgerMode = "mock"
 		log.Printf("using Contract MockAdapter (forced by XIJIAN_LEDGER_MODE=mock)")
 		adapter = ledger.NewMockAdapter()
 	} else if ledgerMode == "remote" || prodURL != "" {
-		log.Printf("using MagicPlatformAdapter -> prod=%s", prodURL)
-		adapter = ledger.NewMagicPlatformAdapter(prodURL, strings.TrimSpace(os.Getenv("CLEARLEDGER_DEMO_URL")))
+		ledgerMode = "remote"
+		log.Printf("using MagicPlatformAdapter -> prod=%s demoSet=%t insecureTLS=%t", prodURL, demoURL != "", insecureTLS)
+		adapter = ledger.NewMagicPlatformAdapterWithConfig(ledger.MagicPlatformConfig{
+			ProdURL:               prodURL,
+			DemoURL:               demoURL,
+			ProdDeploymentID:      strings.TrimSpace(os.Getenv("CLEARLEDGER_PROD_DEPLOYMENT_ID")),
+			DemoDeploymentID:      strings.TrimSpace(os.Getenv("CLEARLEDGER_DEMO_DEPLOYMENT_ID")),
+			InsecureTLS:           insecureTLS,
+			FallbackSessionCookie: strings.TrimSpace(os.Getenv("CLEARLEDGER_SESSION_COOKIE")),
+		})
 	} else {
+		ledgerMode = "mock"
 		log.Printf("using Contract MockAdapter (dual isolated prod/demo)")
 		adapter = ledger.NewMockAdapter()
 	}
@@ -144,15 +206,31 @@ func main() {
 	_, _ = ds.ArchiveExpiredDrafts("prod", time.Now(), retention)
 	_, _ = ds.ArchiveExpiredDrafts("demo", time.Now(), retention)
 
-	basePath := strings.TrimSpace(os.Getenv("XIJIAN_BASE_PATH"))
-	if basePath == "" {
-		basePath = "/xijian"
+	basePath := firstNonEmpty(os.Getenv("XIJIAN_BASE_PATH"), rtCfg["basepath"], "/xijian")
+	oauthIssuer := firstNonEmpty(os.Getenv("OAUTH_ISSUER"), rtCfg["oauth_issuer"], rtCfg["oauth.issuer"])
+	oauthClientID := firstNonEmpty(os.Getenv("OAUTH_CLIENT_ID"), rtCfg["oauth_client_id"], rtCfg["oauth.client_id"])
+	targetNS := firstNonEmpty(os.Getenv("TARGET_NAMESPACE"), rtCfg["target_namespace"])
+	casEndpoint := firstNonEmpty(os.Getenv("CAS_SERVICE_ENDPOINT"), rtCfg["cas_service_endpoint"])
+
+	var oidc *auth.OIDCVerifier
+	if oauthIssuer != "" && oauthClientID != "" {
+		oidc = auth.NewOIDCVerifier(auth.OIDCConfig{
+			Issuer:          oauthIssuer,
+			ClientID:        oauthClientID,
+			CASEndpoint:     casEndpoint,
+			TargetNamespace: targetNS,
+			Audience:        "api://xijian-ai",
+			InsecureTLS:     insecureTLS,
+		})
+		log.Printf("enabled platform OAuth2 RS256 JWKS verifier (issuer=%s, ns=%s)", oauthIssuer, targetNS)
 	}
 
 	srv := &api.Server{
 		Sessions:     auth.NewSessionManager(),
+		OIDC:         oidc,
 		Store:        ds,
 		Ledger:       adapter,
+		LedgerMode:   ledgerMode,
 		CommitSvc:    &service.CommitService{Store: ds, Ledger: adapter},
 		Media:        media,
 		Quota:        ai.NewQuotaGuard(qCfg),
@@ -160,10 +238,10 @@ func main() {
 		VLM:          ai.MockVLMComparator{},
 		CookieSecure: strings.EqualFold(strings.TrimSpace(os.Getenv("XIJIAN_COOKIE_SECURE")), "true"),
 		SSO: api.SSOConfig{
-			OAuthIssuer:     strings.TrimSpace(os.Getenv("OAUTH_ISSUER")),
-			OAuthClientID:   strings.TrimSpace(os.Getenv("OAUTH_CLIENT_ID")),
-			TargetNamespace: strings.TrimSpace(os.Getenv("TARGET_NAMESPACE")),
-			CASEndpoint:     strings.TrimSpace(os.Getenv("CAS_SERVICE_ENDPOINT")),
+			OAuthIssuer:     oauthIssuer,
+			OAuthClientID:   oauthClientID,
+			TargetNamespace: targetNS,
+			CASEndpoint:     casEndpoint,
 			BasePath:        basePath,
 		},
 	}
@@ -175,7 +253,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("xijian-ai v0.1.0 listening on http://%s (basePath=%s, retention=%dd)", *addr, basePath, retentionDays)
+		log.Printf("xijian-ai v0.1.0 listening on http://%s (basePath=%s, ledgerMode=%s, sso=%t, retention=%dd)", *addr, basePath, ledgerMode, oidc != nil, retentionDays)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
 		}

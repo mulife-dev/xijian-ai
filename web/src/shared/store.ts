@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { StoreOption } from './api';
 import { getRoleProfile, type InboundDraft, type RoleKey, type ViewKey } from './core';
 
 export interface TraceItem {
@@ -33,6 +34,11 @@ export interface AppState {
   bookMode: 'prod' | 'demo';
   storeId: string;
   warehouseId: string;
+  stores: StoreOption[];
+  ssoEnabled: boolean;
+  ledgerMode: 'mock' | 'remote';
+  authStatus: 'loading' | 'ready' | 'unauthorized' | 'forbidden';
+  authMessage: string;
   online: boolean;
   allowNegativeStock: boolean;
   micState: 'idle' | 'recording' | 'paused' | 'tripped';
@@ -46,6 +52,9 @@ export interface AppState {
   reqSeq: number;
 
   setSession: (token: string, username: string, role: RoleKey) => void;
+  setRuntimeMode: (ssoEnabled: boolean, ledgerMode: 'mock' | 'remote') => void;
+  setAuthStatus: (status: AppState['authStatus'], message?: string) => void;
+  setStores: (stores: StoreOption[]) => void;
   setBookMode: (mode: 'prod' | 'demo') => void;
   toggleStore: () => void;
   setOnline: (online: boolean) => void;
@@ -90,6 +99,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   bookMode: 'prod',
   storeId: 'S1',
   warehouseId: 'W1',
+  stores: [],
+  ssoEnabled: false,
+  ledgerMode: 'mock',
+  authStatus: 'loading',
+  authMessage: '',
   online: true,
   allowNegativeStock: false,
   micState: 'idle',
@@ -108,12 +122,34 @@ export const useAppStore = create<AppState>((set, get) => ({
       token,
       username,
       role,
+      authStatus: 'ready',
+      authMessage: '',
       activeView: p.defaultView,
       viewStack: [],
       micState: 'idle',
       modal: null,
     });
     get().addTrace('ROLE', `${role} -> ${p.defaultView}`);
+  },
+
+  setRuntimeMode: (ssoEnabled, ledgerMode) => set({ ssoEnabled, ledgerMode }),
+
+  setAuthStatus: (authStatus, authMessage = '') => set({ authStatus, authMessage }),
+
+  setStores: (stores) => {
+    const cur = get();
+    if (!stores.length) {
+      set({ stores });
+      return;
+    }
+    const matched = stores.find((x) => x.storeId === cur.storeId && x.warehouseId === cur.warehouseId);
+    const chosen = matched ?? stores[0];
+    set({
+      stores,
+      storeId: chosen.storeId,
+      warehouseId: chosen.warehouseId,
+      allowNegativeStock: chosen.allowNegativeStock,
+    });
   },
 
   setBookMode: (bookMode) => {
@@ -126,6 +162,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleStore: () => {
     set((s) => {
+      if (s.stores.length > 0) {
+        const idx = s.stores.findIndex((x) => x.storeId === s.storeId && x.warehouseId === s.warehouseId);
+        const next = s.stores[(idx + 1) % s.stores.length];
+        return {
+          storeId: next.storeId,
+          warehouseId: next.warehouseId,
+          allowNegativeStock: next.allowNegativeStock,
+          draft: { ...s.draft, confirmToken: '', fsm: 'DRAFT_EDITING' },
+        };
+      }
       const isS1 = s.storeId === 'S1';
       return {
         storeId: isS1 ? 'S2' : 'S1',

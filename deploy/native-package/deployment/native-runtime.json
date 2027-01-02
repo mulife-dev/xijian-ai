@@ -82,6 +82,41 @@
       },
       "description": "物理隔离的练习账远程账务底座地址（可选）。"
     },
+    "clearledger-prod-deployment-id": {
+      "type": "string",
+      "label": "正式账 ClearLedger 部署 ID",
+      "required": false,
+      "default": "",
+      "pattern": "^(|[a-f0-9]{32})$",
+      "visibleWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "description": "正式账 ClearLedger 实例的 32 位 deploymentId（可选，用于精确绑定多实例）。"
+    },
+    "clearledger-demo-deployment-id": {
+      "type": "string",
+      "label": "练习账 ClearLedger 部署 ID",
+      "required": false,
+      "default": "",
+      "pattern": "^(|[a-f0-9]{32})$",
+      "visibleWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "description": "练习账 ClearLedger 实例的 32 位 deploymentId（可选）。"
+    },
+    "clearledger-insecure-tls": {
+      "type": "boolean",
+      "label": "允许内网自签 TLS 证书",
+      "required": false,
+      "default": "false",
+      "visibleWhen": {
+        "key": "ledger-mode",
+        "equals": "remote"
+      },
+      "description": "仅在内网私有 CA / 自签证书环境访问 ClearLedger 或 JWKS 时开启。"
+    },
     "draft-retention-days": {
       "type": "integer",
       "label": "草稿保留天数",
@@ -117,7 +152,10 @@
         "fields": [
           "ledger-mode",
           "clearledger-prod-url",
-          "clearledger-demo-url"
+          "clearledger-demo-url",
+          "clearledger-prod-deployment-id",
+          "clearledger-demo-deployment-id",
+          "clearledger-insecure-tls"
         ]
       },
       {
@@ -137,7 +175,7 @@
       "image": {
         "apiVersion": "magic.image/v1",
         "reference": "ghcr.io/mulife-dev/xijian-ai",
-        "tag": "v0.1.0-rc.1",
+        "tag": "v0.1.0-rc.2",
         "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
       },
       "user": "65532:65532",
@@ -202,6 +240,15 @@
         },
         "CLEARLEDGER_DEMO_URL": {
           "parameterRef": "clearledger-demo-url"
+        },
+        "CLEARLEDGER_PROD_DEPLOYMENT_ID": {
+          "parameterRef": "clearledger-prod-deployment-id"
+        },
+        "CLEARLEDGER_DEMO_DEPLOYMENT_ID": {
+          "parameterRef": "clearledger-demo-deployment-id"
+        },
+        "CLEARLEDGER_INSECURE_TLS": {
+          "parameterRef": "clearledger-insecure-tls"
         },
         "XIJIAN_DRAFT_RETENTION_DAYS": {
           "parameterRef": "draft-retention-days"

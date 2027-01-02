@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveAppBasePath } from '../shared/api';
+import { verifyIdTokenNonce } from '../shared/sso';
 import {
   ROLE_ORDER,
   ROLE_PROFILES,
@@ -95,5 +96,40 @@ describe('xijian-ai frontend core', () => {
     expect(resolveAppBasePath('/xijian')).toBe('/xijian');
     expect(resolveAppBasePath('/xijian/inbound')).toBe('/xijian');
     expect(resolveAppBasePath('/xijian-other')).toBe('');
+  });
+
+  it('cycles dynamic stores and verifies id_token nonce', () => {
+    const st = useAppStore.getState();
+    st.setStores([
+      {
+        storeId: '1049002299000001',
+        storeCode: 'STR-1',
+        storeName: '春熙店',
+        warehouseId: '1049002299000002',
+        warehouseCode: 'WH-1',
+        warehouseName: '春熙主仓',
+        allowNegativeStock: false,
+        isDefault: true,
+      },
+      {
+        storeId: '1049002299000011',
+        storeCode: 'STR-2',
+        storeName: '荷花池',
+        warehouseId: '1049002299000012',
+        warehouseCode: 'WH-2',
+        warehouseName: '荷花池仓',
+        allowNegativeStock: true,
+      },
+    ]);
+    expect(useAppStore.getState().storeId).toBe('1049002299000001');
+    st.toggleStore();
+    expect(useAppStore.getState().storeId).toBe('1049002299000011');
+    expect(useAppStore.getState().allowNegativeStock).toBe(true);
+
+    const payload = btoa(JSON.stringify({ nonce: 'n-abc-123' })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const fakeJwt = `hdr.${payload}.sig`;
+    expect(verifyIdTokenNonce(fakeJwt, 'n-abc-123')).toBe(true);
+    expect(verifyIdTokenNonce(fakeJwt, 'wrong')).toBe(false);
+    expect(verifyIdTokenNonce('bad', 'n-abc-123')).toBe(false);
   });
 });

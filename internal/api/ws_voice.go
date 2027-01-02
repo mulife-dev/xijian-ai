@@ -30,15 +30,12 @@ type wsClientMsg struct {
 // handleVoiceWS implements the v1.3 §4.4 duplex voice WebSocket protocol with
 // CAS voice whitelist checks, quota circuit breaker, and optimistic draft_rev fencing.
 func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
-	tok := s.extractToken(r)
-	if tok == "" {
-		tok = r.URL.Query().Get("token")
-	}
-	sess, err := s.Sessions.Validate(tok)
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "ERR_UNAUTHORIZED", "未登录")
+	sess, r2, errStatus, errCode, errMsg := s.authenticateRequest(r, r.URL.Query().Get("token"))
+	if errStatus != 0 {
+		writeErr(w, errStatus, errCode, errMsg)
 		return
 	}
+	r = r2
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

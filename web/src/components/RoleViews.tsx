@@ -113,7 +113,7 @@ export const InboundView: React.FC<RoleViewsProps> = (p) => {
                 onClick={p.onSwitchSpu}
                 className="text-[12.5px] font-bold text-[var(--role-accent)] hover:underline px-1 py-1 shrink-0"
               >
-                {st.id === 'SPU-04' ? '切回黑裙' : '换款'}
+                {p.catalog.length > 1 ? '换款' : '刷新'}
               </button>
             </div>
           </div>
@@ -126,7 +126,9 @@ export const InboundView: React.FC<RoleViewsProps> = (p) => {
             onChange={(e) => p.onChangePoRef(e.target.value)}
             className="bg-transparent font-bold text-[var(--ink-2)] text-right outline-none disabled:opacity-60"
           >
-            <option value="PO-1001">PO-1001（已订）</option>
+            {p.pos.filter((po) => po.status === 'confirmed' || po.status === 'draft').map((po) => (
+              <option key={po.no} value={po.no}>{po.no}（{po.status === 'confirmed' ? '已订' : '草稿'}）</option>
+            ))}
             <option value="NEW_PO">无采购单（现采）</option>
           </select>
         </div>
@@ -440,8 +442,12 @@ export const SalesView: React.FC<RoleViewsProps> = (p) => {
   const [warnOpen, setWarnOpen] = useState(true);
 
   const party = p.parties.find((x) => x.id === p.selectedPartyId);
-  const unit = !profile.canSeeWholesale || !party || party.priceTier === 'retail' ? 29900 : 16800;
+  const firstStyle = p.catalog.find((x) => x.id === p.salesItems[0]?.spuId) ?? p.catalog[0];
+  const retailUnit = firstStyle?.retailPriceCents || 29900;
+  const wholesaleUnit = firstStyle?.wholesalePriceCents || retailUnit;
+  const unit = !profile.canSeeWholesale || !party || party.priceTier === 'retail' ? retailUnit : wholesaleUnit;
   const net = p.salesItems.reduce((a, it) => a + it.qty * unit, 0);
+  const latestSalesNo = p.history.find((h) => h.kind === '销售' || h.kind === '占货')?.no || '';
 
   const getAvail = (it: any) => {
     const c = p.matrixCells.find((m) => m.spuId === it.spuId && m.color === it.color && m.sizeSystem === it.sizeSystem && m.sizeRaw === it.sizeRaw);
@@ -463,7 +469,7 @@ export const SalesView: React.FC<RoleViewsProps> = (p) => {
         <div className="bg-white border border-[var(--border)] rounded-2xl p-5 shadow-sm max-w-[520px]">
           <div className="flex items-center justify-between mb-3.5">
             <span className="text-[15px] font-extrabold">退换申请</span>
-            <span className="text-[12px] text-[var(--ink-3)]">原单 SO-1002</span>
+            <span className="text-[12px] text-[var(--ink-3)]">{latestSalesNo ? `原单 ${latestSalesNo}` : '暂无原销售单'}</span>
           </div>
           <div className="flex gap-2 mb-4">
             {[
@@ -646,14 +652,18 @@ export const BuyerView: React.FC<RoleViewsProps> = (p) => {
         <div className="bg-white border border-[var(--border)] rounded-2xl p-4 shadow-sm">
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-[14.5px] font-extrabold">改条码</span>
-            <span className="text-[12px] text-[var(--ink-3)] num">现用 {p.catalog[0]?.barcode ?? ''}</span>
+            <span className="text-[12px] text-[var(--ink-3)] num">现用 {p.catalog[0]?.barcode || '未设置'}</span>
           </div>
-          <div className="flex gap-2">
-            <input value={barcode} onChange={(e) => setBarcode(e.target.value)} className="flex-1 min-h-[40px] px-3 border border-[var(--border-strong)] rounded-xl num" />
-            <button type="button" onClick={() => p.onChangeBarcode('SPU-01', barcode)} className="min-h-[40px] px-4 rounded-xl border border-[var(--border-strong)] bg-white text-[13px] font-bold hover:bg-[var(--bg)]">
-              保存
-            </button>
-          </div>
+          {p.catalog.length === 0 ? (
+            <div className="text-center py-4 text-[var(--ink-3)] text-[13px]">暂无款式档案</div>
+          ) : (
+            <div className="flex gap-2">
+              <input value={barcode} onChange={(e) => setBarcode(e.target.value)} className="flex-1 min-h-[40px] px-3 border border-[var(--border-strong)] rounded-xl num" />
+              <button type="button" onClick={() => p.onChangeBarcode(p.catalog[0].id, barcode)} className="min-h-[40px] px-4 rounded-xl border border-[var(--border-strong)] bg-white text-[13px] font-bold hover:bg-[var(--bg)]">
+                保存
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -765,6 +775,9 @@ export const FinanceView: React.FC<RoleViewsProps> = (p) => {
   const [channel, setChannel] = useState('支付宝');
   const [yuan, setYuan] = useState('300');
   const [hasShot, setHasShot] = useState(false);
+  const salesRefs = p.history.filter((h) => h.kind === '销售' || h.kind === '占货').map((h) => h.no);
+  const [refNo, setRefNo] = useState('');
+  const activeRef = refNo || salesRefs[0] || 'SO-1002';
 
   const ar = p.parties.reduce((a, x) => a + (x.arCents || 0), 0);
   const ap = p.parties.reduce((a, x) => a + (x.apCents || 0), 0);
@@ -778,9 +791,15 @@ export const FinanceView: React.FC<RoleViewsProps> = (p) => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
         <div className="bg-white border border-[var(--border)] rounded-2xl p-4 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-[14.5px] font-extrabold">登记收款</span>
-            <span className="text-[12px] text-[var(--ink-3)]">SO-1002</span>
+          <div className="flex items-center justify-between mb-3 gap-2">
+            <span className="text-[14.5px] font-extrabold shrink-0">登记收款</span>
+            {salesRefs.length > 0 ? (
+              <select value={activeRef} onChange={(e) => setRefNo(e.target.value)} className="text-[12px] text-[var(--ink-2)] bg-transparent font-mono outline-none">
+                {salesRefs.map((no) => <option key={no} value={no}>{no}</option>)}
+              </select>
+            ) : (
+              <input value={refNo} onChange={(e) => setRefNo(e.target.value)} placeholder="关联单号" className="w-[140px] text-right text-[12px] border border-[var(--border)] rounded-lg px-2 py-1 font-mono" />
+            )}
           </div>
           <div className="flex gap-2.5 mb-3">
             <select value={channel} onChange={(e) => setChannel(e.target.value)} className="border border-[var(--border-strong)] rounded-xl px-3 min-h-[40px] bg-white">
@@ -794,7 +813,7 @@ export const FinanceView: React.FC<RoleViewsProps> = (p) => {
             </button>
             <button
               type="button"
-              onClick={() => p.onConfirmVoucher(channel, Math.max(0, Math.round(Number(yuan) * 100)), 'SO-1002')}
+              onClick={() => p.onConfirmVoucher(channel, Math.max(0, Math.round(Number(yuan) * 100)), activeRef)}
               className="min-h-[40px] rounded-xl bg-[var(--green)] text-white text-[12.5px] font-bold"
             >
               确认收款

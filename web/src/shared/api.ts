@@ -1,10 +1,22 @@
 import type { InboundDraft, DraftPatchOp } from './core';
+import type { SSOClientConfig } from './sso';
 
 export interface ApiContext {
   token: string;
   bookMode: 'prod' | 'demo';
   storeId: string;
   warehouseId: string;
+}
+
+export interface StoreOption {
+  storeId: string;
+  storeCode: string;
+  storeName: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  allowNegativeStock: boolean;
+  isDefault?: boolean;
 }
 
 export class ApiError extends Error {
@@ -56,14 +68,23 @@ async function request<T>(
   if (ctx.token) headers.Authorization = `Bearer ${ctx.token}`;
   if (opts?.idempotencyKey) headers['X-Idempotency-Key'] = opts.idempotencyKey;
 
+  // Send same-origin cookies so xijian-ai BFF can forward the platform runtime session
+  // cookie to ClearLedger proxy endpoints. (/oauth/token stays strictly credentials: 'omit'.)
   const res = await fetch(`${appBasePath()}/api/xijian/v1${path}`, {
     method,
     headers,
-    credentials: ctx.token ? 'omit' : 'same-origin',
+    credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  const json = text ? JSON.parse(text) : {};
+  let json: any = {};
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = { message: text };
+    }
+  }
   const respTrace = res.headers.get('X-Trace-Id') || traceId;
   if (!res.ok) {
     throw new ApiError(res.status, json.businessCode || 'ERR_HTTP', json.message || `请求失败 (${res.status})`);
@@ -72,6 +93,24 @@ async function request<T>(
 }
 
 export const api = {
+  ssoConfig: () =>
+    request<SSOClientConfig>(
+      { token: '', bookMode: 'prod', storeId: '', warehouseId: '' },
+      'GET',
+      '/auth/sso-config',
+    ),
+  me: (ctx: ApiContext) =>
+    request<{
+      session: { username: string; displayName: string; role: string; tenantId?: string };
+      ssoEnabled?: boolean;
+      ledgerMode?: 'mock' | 'remote';
+    }>(ctx, 'GET', '/auth/me'),
+  stores: (ctx: ApiContext) =>
+    request<{ items: StoreOption[]; ledgerMode?: 'mock' | 'remote'; ssoEnabled?: boolean }>(
+      ctx,
+      'GET',
+      '/stores',
+    ),
   login: (username: string, password: string) =>
     request<{ token: string; session: { username: string; displayName: string; role: string } }>(
       { token: '', bookMode: 'prod', storeId: 'S1', warehouseId: 'W1' },

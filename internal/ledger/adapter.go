@@ -245,8 +245,21 @@ type OpsOverview struct {
 	PendingASTodos     int `json:"pendingAsTodos"`
 }
 
+// StoreOption describes one active store + bound warehouse option (dynamic Snowflake IDs in remote mode).
+type StoreOption struct {
+	StoreID            string `json:"storeId"`
+	StoreCode          string `json:"storeCode"`
+	StoreName          string `json:"storeName"`
+	WarehouseID        string `json:"warehouseId"`
+	WarehouseCode      string `json:"warehouseCode"`
+	WarehouseName      string `json:"warehouseName"`
+	AllowNegativeStock bool   `json:"allowNegativeStock"`
+	IsDefault          bool   `json:"isDefault,omitempty"`
+}
+
 // LedgerAdapter abstracts ClearLedger communication (Contract Mock or live magicPlatform).
 type LedgerAdapter interface {
+	ListStores(ctx context.Context, bookMode string) ([]StoreOption, error)
 	ListStyles(ctx context.Context, bookMode, q string) ([]Style, error)
 	GetMatrix(ctx context.Context, bookMode, storeID, warehouseID, spuID string) ([]InventoryCell, error)
 	ListParties(ctx context.Context, bookMode string) ([]Party, error)

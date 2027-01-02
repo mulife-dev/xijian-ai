@@ -147,6 +147,30 @@ func (m *MockAdapter) ResetDemo(_ context.Context) error {
 	return nil
 }
 
+func (m *MockAdapter) ListStores(_ context.Context, _ string) ([]StoreOption, error) {
+	return []StoreOption{
+		{
+			StoreID:            "S1",
+			StoreCode:          "S1",
+			StoreName:          "春熙店",
+			WarehouseID:        "W1",
+			WarehouseCode:      "W1",
+			WarehouseName:      "春熙主仓",
+			AllowNegativeStock: false,
+			IsDefault:          true,
+		},
+		{
+			StoreID:            "S2",
+			StoreCode:          "S2",
+			StoreName:          "荷花池",
+			WarehouseID:        "W2",
+			WarehouseCode:      "W2",
+			WarehouseName:      "荷花池仓",
+			AllowNegativeStock: false,
+		},
+	}, nil
+}
+
 func (m *MockAdapter) ListStyles(_ context.Context, mode, q string) ([]Style, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

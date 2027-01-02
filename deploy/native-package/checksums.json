@@ -13,8 +13,8 @@
     },
     {
       "path": "deployment/native-runtime.json",
-      "digest": "sha256:85a7cb3f9d59fb2a47c82c3f4f66d9dffd786a66d2b207cd079546e852caf932",
-      "size": 7824
+      "digest": "sha256:f861a8bf70ab44a755194009d29986b251d1bd9c94101340d02b9e9966dd86a9",
+      "size": 9438
     },
     {
       "path": "orchestration.json",
@@ -33,7 +33,7 @@
     },
     {
       "path": "release/image.json",
-      "digest": "sha256:5be8ed08152fb27b1783747deb39718619aa6aac4f47ce51e4dab23ec8d112bd",
+      "digest": "sha256:6858c9b633b19c16d9464336a7874428bf387f12f8d284dd84a589a9c0392530",
       "size": 195
     },
     {

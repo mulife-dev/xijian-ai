@@ -15,7 +15,17 @@ import {
 import { archiveOldLocalDrafts, requestPersistentStorage, saveLocalDraft } from './shared/db';
 import { processCapturedFile } from './shared/hooks/usePhotoCapture';
 import { probeVoiceCapabilities, useVoiceSession } from './shared/hooks/useVoiceSession';
-import { listenHostMessages, notifyHostReady } from './shared/sso';
+import {
+  clearBrowserToken,
+  exchangeCallback,
+  isEmbeddedMode,
+  listenHostMessages,
+  notifyHostReady,
+  setMemorySubject,
+  startAuthorize,
+  verifyIdTokenNonce,
+  type SSOClientConfig,
+} from './shared/sso';
 import { useAppStore } from './shared/store';
 import { GarmentSvg } from './components/GarmentSvg';
 import {
@@ -48,10 +58,9 @@ export const App: React.FC = () => {
   const [quota, setQuota] = useState<Record<string, any>>({});
   const [lookupResult, setLookupResult] = useState<any | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
-  const [salesItems, setSalesItems] = useState<any[]>([
-    { spuId: 'SPU-01', name: '立领单盘扣连衣裙', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'M', qty: 1 },
-    { spuId: 'SPU-01', name: '立领单盘扣连衣裙', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'XL', qty: 2 },
-  ]);
+  const [salesItems, setSalesItems] = useState<any[]>([]);
+  const [ssoCfg, setSsoCfg] = useState<SSOClientConfig | null>(null);
+  const embedded = isEmbeddedMode();
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
   const [clarifyData, setClarifyData] = useState<any | null>(null);
   const [guardPct, setGuardPct] = useState(0);
@@ -64,6 +73,7 @@ export const App: React.FC = () => {
   const guardTimer = useRef<number | undefined>(undefined);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const prevScopeRef = useRef<string>('');
+  const ssoCfgRef = useRef<SSOClientConfig | null>(null);
 
   const ctx = useCallback(
     (): ApiContext => ({
@@ -112,21 +122,48 @@ export const App: React.FC = () => {
         setOpsOverview(ov.data);
         return;
       }
-      const [catRes, matRes, parRes, asRes, histRes, dRes] = await Promise.all([
+      const [catRes, parRes, asRes, histRes, dRes] = await Promise.all([
         api.catalog(c),
-        api.matrix(c, useAppStore.getState().draft.spuId),
         api.parties(c),
         api.listAfterSales(c),
         api.history(c),
         api.getActiveDraft(c),
       ]);
-      setCatalog(catRes.data.items);
-      setMatrixCells(matRes.data.cells);
-      setParties(parRes.data.items);
-      setAfterSales(asRes.data.items);
-      setHistory(histRes.data.items);
-      useAppStore.getState().setDraft(dRes.data);
-      void saveLocalDraft(c.bookMode, c.storeId, c.warehouseId, dRes.data, true);
+      const items = catRes.data.items ?? [];
+      setCatalog(items);
+      setParties(parRes.data.items ?? []);
+      setAfterSales(asRes.data.items ?? []);
+      setHistory(histRes.data.items ?? []);
+
+      let activeDraft = dRes.data;
+      if (items.length > 0 && (!activeDraft.spuId || !items.some((x) => x.id === activeDraft.spuId))) {
+        activeDraft = {
+          ...activeDraft,
+          spuId: items[0].id,
+          color: items[0].colors?.[0] ?? '黑色',
+          confirmToken: '',
+        };
+      }
+      useAppStore.getState().setDraft(activeDraft);
+      void saveLocalDraft(c.bookMode, c.storeId, c.warehouseId, activeDraft, true);
+
+      if (activeDraft.spuId) {
+        const matRes = await api.matrix(c, activeDraft.spuId);
+        setMatrixCells(matRes.data.cells ?? []);
+      } else {
+        setMatrixCells([]);
+      }
+
+      if (items.length > 0) {
+        setSalesItems((cur) => {
+          if (cur.length > 0 && items.some((x) => x.id === cur[0].spuId)) return cur;
+          const st0 = items[0];
+          const sz0 = st0.sizes?.[0] ?? { sizeSystem: 'alpha', sizeRaw: 'M' };
+          return [{ spuId: st0.id, name: st0.name, color: st0.colors?.[0] ?? '黑色', sizeSystem: sz0.sizeSystem, sizeRaw: sz0.sizeRaw, qty: 1 }];
+        });
+      } else {
+        setSalesItems([]);
+      }
 
       if (canPerformAction(role, 'purchase.confirm') || role === 'finance-auditor') {
         const ppRes = await api.pendingPrice(c);
@@ -162,19 +199,94 @@ export const App: React.FC = () => {
       setLookupResult(null);
       await refreshAll();
     } catch (err: any) {
+      useAppStore.getState().setAuthStatus('unauthorized', err?.message || '登录失败');
       useAppStore.getState().showToast(err?.message || '登录失败', 'err');
     }
   }, [refreshAll]);
 
-  // Boot: portal handshake, persistent storage, archive old IndexedDB drafts, initial session
+  // Boot: portal handshake, SSO discovery (PKCE S256 in-memory token), fallback to mock login only when ssoEnabled=false
   useEffect(() => {
     notifyHostReady('xijian-ai');
-    const disposeHost = listenHostMessages(() => {});
+    const disposeHost = listenHostMessages(
+      () => {},
+      () => {
+        useAppStore.getState().setAuthStatus('unauthorized', '宿主账号已切换，正在重新认证…');
+        if (ssoCfgRef.current?.ssoEnabled) {
+          void startAuthorize(ssoCfgRef.current, 'none');
+        }
+      },
+    );
     void requestPersistentStorage();
     void archiveOldLocalDrafts();
-    void loginAs('store-owner');
-    return disposeHost;
-  }, [loginAs]);
+
+    let cancelled = false;
+    const boot = async () => {
+      try {
+        const cfgRes = await api.ssoConfig();
+        if (cancelled) return;
+        const cfg = cfgRes.data;
+        ssoCfgRef.current = cfg;
+        setSsoCfg(cfg);
+        useAppStore.getState().setRuntimeMode(Boolean(cfg.ssoEnabled), cfg.ledgerMode === 'remote' ? 'remote' : 'mock');
+
+        if (!cfg.ssoEnabled) {
+          await loginAs('store-owner');
+          return;
+        }
+
+        const cb = await exchangeCallback(cfg, verifyIdTokenNonce);
+        if (cancelled) return;
+        if (cb.authRequired) {
+          useAppStore.getState().setAuthStatus('unauthorized', '请先在织新平台门户完成登录');
+          return;
+        }
+        let token = cb.token;
+        if (!token) {
+          const started = await startAuthorize(cfg, 'none');
+          if (!started && !cancelled) {
+            useAppStore.getState().setAuthStatus('unauthorized', '静默单点登录未完成，请点击重新登录');
+          }
+          return;
+        }
+
+        const baseCtx: ApiContext = { token, bookMode: 'prod', storeId: '', warehouseId: '' };
+        const meRes = await api.me(baseCtx);
+        if (cancelled) return;
+        const sess = meRes.data.session;
+        setMemorySubject(sess.username);
+        useAppStore.getState().setSession(token, sess.displayName || sess.username, sess.role as RoleKey);
+
+        try {
+          const stRes = await api.stores({ ...baseCtx, bookMode: 'prod' });
+          if (!cancelled && stRes.data.items?.length) {
+            useAppStore.getState().setStores(stRes.data.items);
+          }
+        } catch (stErr) {
+          if (stErr instanceof ApiError && stErr.status === 403) {
+            useAppStore.getState().showToast('当前账号暂无 ClearLedger 读取权限，请在访问分配中授权', 'warn');
+          }
+        }
+        const st = useAppStore.getState();
+        prevScopeRef.current = `${st.bookMode}|${st.storeId}|${st.warehouseId}`;
+        await refreshAll();
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 403) {
+          useAppStore.getState().setAuthStatus('forbidden', err.message || '当前账号未获授细简AI访问权限');
+        } else if (err instanceof ApiError && err.status === 401) {
+          clearBrowserToken();
+          useAppStore.getState().setAuthStatus('unauthorized', err.message || '平台会话已失效，请重新登录');
+        } else {
+          useAppStore.getState().setAuthStatus('unauthorized', (err as Error)?.message || '初始化登录失败');
+        }
+      }
+    };
+    void boot();
+    return () => {
+      cancelled = true;
+      disposeHost();
+    };
+  }, [loginAs, refreshAll]);
 
   // Refresh only when store/book scope actually changes after login
   useEffect(() => {
@@ -418,14 +530,16 @@ export const App: React.FC = () => {
     onUndo: () => void handleUndo(),
     onRedo: () => void handleRedo(),
     onSwitchSpu: async () => {
-      const next = s.draft.spuId === 'SPU-04' ? 'SPU-01' : 'SPU-04';
-      const st = catalog.find((x) => x.id === next);
-      const updated = { ...s.draft, spuId: next, color: st?.colors?.[0] ?? '黑色', confirmToken: '' };
+      if (catalog.length === 0) return;
+      const curIdx = catalog.findIndex((x) => x.id === s.draft.spuId);
+      const target = catalog[(curIdx + 1) % catalog.length];
+      if (!target) return;
+      const updated = { ...s.draft, spuId: target.id, color: target.colors?.[0] ?? '黑色', confirmToken: '' };
       s.setDraft(updated);
       if (s.online) {
         try {
           await api.putActiveDraft(ctx(), updated);
-          const m = await api.matrix(ctx(), next);
+          const m = await api.matrix(ctx(), target.id);
           setMatrixCells(m.data.cells);
         } catch (err: any) {
           s.showToast(err?.message || '换款失败', 'err');
@@ -484,8 +598,14 @@ export const App: React.FC = () => {
     },
     onParkSales: () => s.showToast('已挂单', 'ok'),
     onSubmitAfterSales: async (type) => {
+      const latestSo = history.find((h) => h.kind === '销售' || h.kind === '占货')?.no;
+      if (!latestSo && s.ledgerMode === 'remote') {
+        s.showToast('暂无可关联的原销售单', 'warn');
+        return;
+      }
+      const it0 = salesItems[0] ?? { spuId: catalog[0]?.id ?? 'SPU-01', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'M' };
       try {
-        await api.createAfterSales(ctx(), { soNo: 'SO-1002', type, qty: 1, spuId: 'SPU-01', color: '黑色', sizeSystem: 'alpha', sizeRaw: 'M' });
+        await api.createAfterSales(ctx(), { soNo: latestSo || 'SO-1002', type, qty: 1, spuId: it0.spuId, color: it0.color, sizeSystem: it0.sizeSystem, sizeRaw: it0.sizeRaw });
         s.showToast('已提交，待仓库验货', 'ok');
         await refreshAll();
       } catch (err: any) {
@@ -597,7 +717,45 @@ export const App: React.FC = () => {
   const safeUtts = (ROLE_UTTERANCES[s.role] ?? []).filter(([, , deny]) => !deny);
   const curStyle = catalog.find((x) => x.id === s.draft.spuId) ?? catalog[0];
   const draftSum = Object.values(s.draft.deltas).reduce((a, b) => a + (b || 0), 0);
-  const storeName = s.storeId === 'S1' ? '春熙店' : '荷花池';
+  const activeStore = s.stores.find((x) => x.storeId === s.storeId && x.warehouseId === s.warehouseId);
+  const storeName = activeStore?.storeName || (s.ledgerMode === 'remote' ? (s.stores[0]?.storeName || '未建门店') : (s.storeId === 'S1' ? '春熙店' : '荷花池'));
+
+  if (s.authStatus === 'loading') {
+    return (
+      <div className="h-dvh w-full flex flex-col items-center justify-center bg-[var(--bg)] gap-3 text-[var(--ink-2)]">
+        <div className="w-8 h-8 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--role-accent)] animate-spin" />
+        <div className="text-[13.5px] font-semibold">正在连接细简AI 工作台…</div>
+      </div>
+    );
+  }
+
+  if (s.authStatus === 'unauthorized' || s.authStatus === 'forbidden') {
+    return (
+      <div className="h-dvh w-full flex items-center justify-center bg-[var(--bg)] p-6">
+        <div className="w-full max-w-[420px] bg-white border border-[var(--border)] rounded-2xl p-6 shadow-sm text-center space-y-4">
+          <div className="text-[17px] font-extrabold text-[var(--ink)]">
+            {s.authStatus === 'forbidden' ? '暂无访问权限' : '需要登录平台账号'}
+          </div>
+          <div className="text-[13.5px] text-[var(--ink-2)] leading-relaxed">{s.authMessage}</div>
+          {s.authStatus === 'forbidden' ? (
+            <div className="text-[12px] text-[var(--ink-3)]">
+              请联系管理员在管理台「已部署应用 → 访问分配」为当前账号授予细简AI 与 ClearLedger 角色。
+            </div>
+          ) : (
+            ssoCfg?.ssoEnabled && (
+              <button
+                type="button"
+                onClick={() => void startAuthorize(ssoCfg, '')}
+                className="w-full min-h-[44px] rounded-xl bg-[var(--role-accent)] text-white font-bold"
+              >
+                前往平台登录
+              </button>
+            )
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-dvh w-full flex flex-col bg-[var(--bg)] overflow-hidden relative">
@@ -613,11 +771,15 @@ export const App: React.FC = () => {
       {/* Desktop Top Navigation Bar (>= 860px) */}
       <header className="hidden min-[860px]:flex h-[58px] px-6 bg-white border-b border-[var(--border)] items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[var(--role-accent)]" />
-            <span className="text-[16px] font-extrabold tracking-tight">细简AI</span>
-          </div>
-          <span className="w-px h-4 bg-[var(--border-strong)]" />
+          {!embedded && (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[var(--role-accent)]" />
+                <span className="text-[16px] font-extrabold tracking-tight">细简AI</span>
+              </div>
+              <span className="w-px h-4 bg-[var(--border-strong)]" />
+            </>
+          )}
           <button
             type="button"
             onClick={() => s.toggleStore()}
@@ -1122,28 +1284,39 @@ export const App: React.FC = () => {
 
               {s.modal.type === 'account' && (
                 <div className="space-y-4">
-                  <div>
-                    <div className="text-[12px] font-bold text-[var(--ink-3)] mb-2">切换岗位视角</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {ROLE_ORDER.map((rk) => {
-                        const p = ROLE_PROFILES[rk];
-                        return (
-                          <button
-                            key={rk}
-                            type="button"
-                            onClick={() => void loginAs(rk)}
-                            className={`min-h-[42px] px-3 rounded-xl border text-[12.5px] font-bold text-left ${
-                              s.role === rk ? 'text-white border-transparent' : 'bg-[var(--card-soft)] border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--bg)]'
-                            }`}
-                            style={s.role === rk ? { background: p.accent } : undefined}
-                          >
-                            <div>{p.label}</div>
-                            <div className="text-[10.5px] font-normal opacity-80">{p.shortDesc}</div>
-                          </button>
-                        );
-                      })}
+                  {s.ssoEnabled ? (
+                    <div className="p-3.5 rounded-xl bg-[var(--card-soft)] border border-[var(--border)] space-y-1.5 text-[13px]">
+                      <div className="flex justify-between"><span className="text-[var(--ink-3)]">平台账号</span><strong className="font-mono text-[12px]">{s.username}</strong></div>
+                      <div className="flex justify-between"><span className="text-[var(--ink-3)]">当前岗位</span><strong>{profile.label}</strong></div>
+                      <div className="flex justify-between"><span className="text-[var(--ink-3)]">账务模式</span><strong>{s.ledgerMode === 'remote' ? 'ClearLedger 实时对接' : '离线演示双账套'}</strong></div>
+                      <div className="pt-2 text-[11.5px] text-[var(--ink-3)]">
+                        岗位权限由织新平台统一授予，如需变更请在管理台调整访问分配。
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div>
+                      <div className="text-[12px] font-bold text-[var(--ink-3)] mb-2">切换岗位视角</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {ROLE_ORDER.map((rk) => {
+                          const p = ROLE_PROFILES[rk];
+                          return (
+                            <button
+                              key={rk}
+                              type="button"
+                              onClick={() => void loginAs(rk)}
+                              className={`min-h-[42px] px-3 rounded-xl border text-[12.5px] font-bold text-left ${
+                                s.role === rk ? 'text-white border-transparent' : 'bg-[var(--card-soft)] border-[var(--border)] text-[var(--ink-2)] hover:bg-[var(--bg)]'
+                              }`}
+                              style={s.role === rk ? { background: p.accent } : undefined}
+                            >
+                              <div>{p.label}</div>
+                              <div className="text-[10.5px] font-normal opacity-80">{p.shortDesc}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="pt-3 border-t border-[var(--border)] grid grid-cols-2 gap-2">
                     <button

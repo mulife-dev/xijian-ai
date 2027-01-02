@@ -1,12 +1,18 @@
 // OAuth2 PKCE (S256) + nonce browser SSO client & host portal bridge.
-// Enforces credentials: 'omit' on token exchange and strict same-origin postMessage checks.
+// Enforces in-memory-only access tokens, credentials: 'omit' on /oauth/token,
+// bounded silent retries, and strict same-origin postMessage checks.
 
 export interface SSOClientConfig {
+  ssoEnabled: boolean;
+  ledgerMode?: 'mock' | 'remote';
+  oauthIssuer?: string;
   oauthAuthorizePath: string;
   oauthTokenPath: string;
   oauthClientId: string;
   oauthClientNamespace?: string;
   oauthScopes: string[];
+  resourceAudience?: string;
+  basePath?: string;
 }
 
 interface PKCETx {
@@ -18,16 +24,26 @@ interface PKCETx {
   returnTo: string;
 }
 
-const TOKEN_KEY = 'xijian.oauth.accessToken';
+const LEGACY_TOKEN_KEY = 'xijian.oauth.accessToken';
 const TX_KEY = 'xijian.oauth.pkceTx';
+const RETRY_KEY = 'xijian.oauth.silentRetry';
 
-function detectEmbedded(tx?: PKCETx | null): boolean {
+const memoryState: { token: string; subject: string } = {
+  token: '',
+  subject: '',
+};
+
+export function isEmbeddedMode(): boolean {
   if (typeof window === 'undefined') return false;
   return (
-    Boolean(tx?.embedded) ||
     new URLSearchParams(window.location.search).get('embedded') === '1' ||
     window.self !== window.top
   );
+}
+
+function detectEmbedded(tx?: PKCETx | null): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(tx?.embedded) || isEmbeddedMode();
 }
 
 function b64url(bytes: Uint8Array): string {
@@ -66,7 +82,77 @@ function writeSession(key: string, value: string): void {
   }
 }
 
-export async function startAuthorize(caps: SSOClientConfig, prompt = 'none'): Promise<void> {
+export function clearBrowserToken(): void {
+  memoryState.token = '';
+  memoryState.subject = '';
+  if (typeof window !== 'undefined') {
+    writeSession(LEGACY_TOKEN_KEY, '');
+  }
+}
+
+export function getMemoryToken(): string {
+  if (typeof window !== 'undefined') {
+    writeSession(LEGACY_TOKEN_KEY, '');
+  }
+  return memoryState.token;
+}
+
+export function setMemorySubject(subject: string): void {
+  memoryState.subject = subject;
+}
+
+export function getMemorySubject(): string {
+  return memoryState.subject;
+}
+
+export function verifyIdTokenNonce(idToken: string, expectedNonce: string): boolean {
+  if (!idToken || !expectedNonce) return false;
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return false;
+    const pad = '='.repeat((4 - (parts[1].length % 4)) % 4);
+    const jsonText = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const payload = JSON.parse(jsonText) as { nonce?: string };
+    return payload.nonce === expectedNonce;
+  } catch {
+    return false;
+  }
+}
+
+function canAttemptSilentRetry(): boolean {
+  const raw = readSession(RETRY_KEY);
+  const now = Date.now();
+  let state = { count: 0, ts: now };
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { count?: number; ts?: number };
+      if (typeof parsed.ts === 'number' && now - parsed.ts < 30000) {
+        state = { count: parsed.count || 0, ts: parsed.ts };
+      }
+    } catch {
+      // reset
+    }
+  }
+  if (state.count >= 2) return false;
+  writeSession(RETRY_KEY, JSON.stringify({ count: state.count + 1, ts: state.ts }));
+  return true;
+}
+
+function clearSilentRetry(): void {
+  writeSession(RETRY_KEY, '');
+}
+
+export async function startAuthorize(caps: SSOClientConfig, prompt = 'none'): Promise<boolean> {
+  if (prompt === 'none' && !canAttemptSilentRetry()) {
+    if (detectEmbedded() && window.parent !== window) {
+      window.parent.postMessage(
+        { type: 'magicplatform:auth-required', returnTo: window.location.pathname },
+        window.location.origin,
+      );
+    }
+    return false;
+  }
+
   const verifier = rand(48);
   const challenge = await s256(verifier);
   const state = rand(24);
@@ -97,19 +183,25 @@ export async function startAuthorize(caps: SSOClientConfig, prompt = 'none'): Pr
   url.searchParams.set('nonce', nonce);
   if (prompt) url.searchParams.set('prompt', prompt);
   window.location.replace(url.toString());
+  return true;
 }
 
 export async function exchangeCallback(
   caps: SSOClientConfig,
-  verifyIdTokenNonce: (idToken: string, expectedNonce: string) => boolean,
-): Promise<string> {
+  checkNonce: (idToken: string, expectedNonce: string) => boolean = verifyIdTokenNonce,
+): Promise<{ token: string; authRequired?: boolean }> {
+  // Always clear any legacy persisted SSO token on boot.
+  writeSession(LEGACY_TOKEN_KEY, '');
+
   const url = new URL(window.location.href);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
   const err = url.searchParams.get('error');
-  if (!code && !err) return '';
+  if (!code && !err) {
+    return { token: memoryState.token };
+  }
 
-  // Remove sensitive callback parameters from the URL immediately.
+  // Strip sensitive callback params from the URL immediately.
   ['code', 'state', 'error', 'error_description'].forEach((k) => url.searchParams.delete(k));
   window.history.replaceState({}, document.title, url.toString());
 
@@ -125,10 +217,10 @@ export async function exchangeCallback(
           { type: 'magicplatform:auth-required', returnTo: tx?.returnTo || window.location.pathname },
           window.location.origin,
         );
-        return '';
+        return { token: '', authRequired: true };
       }
       await startAuthorize(caps, '');
-      return '';
+      return { token: '' };
     }
     throw new Error(`OAuth authorize error: ${err}`);
   }
@@ -148,7 +240,7 @@ export async function exchangeCallback(
     body.set('client_namespace', caps.oauthClientNamespace);
   }
 
-  // Must omit cookies so Bearer/OAuth endpoints never trigger cookie rejection.
+  // Token exchange MUST omit cookies per platform Bearer/OAuth security contract.
   const resp = await fetch(caps.oauthTokenPath, {
     method: 'POST',
     credentials: 'omit',
@@ -158,12 +250,12 @@ export async function exchangeCallback(
   });
   if (!resp.ok) throw new Error(`Token exchange failed: HTTP ${resp.status}`);
   const payload = (await resp.json()) as { access_token?: string; id_token?: string };
-  if (payload.id_token && !verifyIdTokenNonce(payload.id_token, tx.nonce)) {
+  if (payload.id_token && !checkNonce(payload.id_token, tx.nonce)) {
     throw new Error('ID token nonce mismatch');
   }
-  const token = payload.access_token || '';
-  writeSession(TOKEN_KEY, token);
-  return token;
+  clearSilentRetry();
+  memoryState.token = payload.access_token || '';
+  return { token: memoryState.token };
 }
 
 export function notifyHostReady(appKey: string): void {
@@ -173,7 +265,10 @@ export function notifyHostReady(appKey: string): void {
   }
 }
 
-export function listenHostMessages(onContext: (data: Record<string, unknown>) => void): () => void {
+export function listenHostMessages(
+  onContext: (data: Record<string, unknown>) => void,
+  onSubjectChanged?: (nextSubject: string) => void,
+): () => void {
   if (typeof window === 'undefined') return () => {};
   const handler = (event: MessageEvent) => {
     if (event.origin !== window.location.origin) return;
@@ -181,6 +276,11 @@ export function listenHostMessages(onContext: (data: Record<string, unknown>) =>
     const data = event.data as Record<string, unknown>;
     if (typeof data.type !== 'string' || !data.type.startsWith('magicplatform:')) return;
     if (data.type === 'magicplatform:context') {
+      const nextSub = typeof data.subject === 'string' ? data.subject : '';
+      if (nextSub && memoryState.subject && nextSub !== memoryState.subject) {
+        clearBrowserToken();
+        onSubjectChanged?.(nextSub);
+      }
       onContext(data);
     }
   };

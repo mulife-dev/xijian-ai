@@ -30,8 +30,10 @@ type SSOConfig struct {
 // Server wires all BFF services and exposes /api/xijian/v1/* plus embedded SPA.
 type Server struct {
 	Sessions     *auth.SessionManager
+	OIDC         *auth.OIDCVerifier
 	Store        *store.DualStore
 	Ledger       ledger.LedgerAdapter
+	LedgerMode   string // mock | remote
 	CommitSvc    *service.CommitService
 	Media        *service.MediaBridge
 	Quota        *ai.QuotaGuard
@@ -39,6 +41,17 @@ type Server struct {
 	VLM          ai.VLMProvider
 	CookieSecure bool
 	SSO          SSOConfig
+}
+
+func (s *Server) ssoEnabled() bool {
+	return s.OIDC != nil || (s.SSO.OAuthIssuer != "" && s.SSO.OAuthClientID != "")
+}
+
+func (s *Server) effectiveLedgerMode() string {
+	if s.LedgerMode == "remote" {
+		return "remote"
+	}
+	return "mock"
 }
 
 func (s *Server) normalizedBasePath() string {
@@ -61,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/xijian/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/xijian/v1/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/xijian/v1/auth/me", s.requireAuth(s.handleMe))
+	mux.HandleFunc("GET /api/xijian/v1/stores", s.requireAuth(s.handleStores))
 
 	mux.HandleFunc("GET /api/xijian/v1/catalog", s.requireAuth(s.handleCatalog))
 	mux.HandleFunc("POST /api/xijian/v1/lookup/photo", s.requireAuth(s.handlePhotoLookup))
@@ -161,10 +175,7 @@ func (s *Server) traceMiddleware(next http.Handler) http.Handler {
 
 type authedHandler func(http.ResponseWriter, *http.Request, *auth.Session)
 
-func (s *Server) extractToken(r *http.Request) string {
-	if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
-		return c.Value
-	}
+func (s *Server) extractBearer(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
@@ -172,14 +183,78 @@ func (s *Server) extractToken(r *http.Request) string {
 	return ""
 }
 
+func (s *Server) extractToken(r *http.Request) string {
+	if tok := s.extractBearer(r); tok != "" {
+		return tok
+	}
+	if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
+}
+
+func (s *Server) extractPanelSessionCookie(r *http.Request) string {
+	if c, err := r.Cookie("magicpanel_app_session"); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
+}
+
+func (s *Server) authenticateRequest(r *http.Request, queryToken string) (*auth.Session, *http.Request, int, string, string) {
+	ctx := r.Context()
+	if ck := s.extractPanelSessionCookie(r); ck != "" {
+		ctx = ledger.WithPanelSession(ctx, ck)
+	}
+	bearer := s.extractBearer(r)
+	if bearer == "" && queryToken != "" {
+		bearer = queryToken
+	}
+	if bearer != "" {
+		ctx = ledger.WithBearerToken(ctx, bearer)
+		if s.OIDC != nil {
+			sess, err := s.OIDC.VerifyAccessToken(ctx, bearer)
+			if err == nil {
+				return sess, r.WithContext(ctx), 0, "", ""
+			}
+			if errors.Is(err, auth.ErrForbiddenRole) {
+				return nil, r.WithContext(ctx), http.StatusForbidden, "ERR_FORBIDDEN", err.Error()
+			}
+			// Allow prototype token only when mock ledger mode is active (local dev / tests).
+			if s.effectiveLedgerMode() == "mock" && !strings.Contains(bearer, ".") {
+				if sess, lErr := s.Sessions.Validate(bearer); lErr == nil {
+					return sess, r.WithContext(ctx), 0, "", ""
+				}
+			}
+			return nil, r.WithContext(ctx), http.StatusUnauthorized, "ERR_UNAUTHORIZED", "平台令牌校验失败或已过期"
+		}
+		if sess, err := s.Sessions.Validate(bearer); err == nil {
+			return sess, r.WithContext(ctx), 0, "", ""
+		}
+		return nil, r.WithContext(ctx), http.StatusUnauthorized, "ERR_UNAUTHORIZED", "未登录或会话已失效"
+	}
+
+	if s.ssoEnabled() && s.OIDC != nil {
+		return nil, r.WithContext(ctx), http.StatusUnauthorized, "ERR_UNAUTHORIZED", "请先通过平台单点登录"
+	}
+	tok := s.extractToken(r)
+	if tok == "" {
+		tok = queryToken
+	}
+	sess, err := s.Sessions.Validate(tok)
+	if err != nil {
+		return nil, r.WithContext(ctx), http.StatusUnauthorized, "ERR_UNAUTHORIZED", "未登录或会话已失效"
+	}
+	return sess, r.WithContext(ctx), 0, "", ""
+}
+
 func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sess, err := s.Sessions.Validate(s.extractToken(r))
-		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "ERR_UNAUTHORIZED", "未登录或会话已失效")
+		sess, r2, errStatus, errCode, errMsg := s.authenticateRequest(r, "")
+		if errStatus != 0 {
+			writeErr(w, errStatus, errCode, errMsg)
 			return
 		}
-		next(w, r, sess)
+		next(w, r2, sess)
 	}
 }
 
@@ -193,9 +268,12 @@ func bookOf(r *http.Request) string {
 	return "prod"
 }
 
-func storeWhOf(r *http.Request) (string, string) {
-	st := r.Header.Get("X-Store-Id")
-	wh := r.Header.Get("X-Warehouse-Id")
+func (s *Server) storeWhOf(r *http.Request) (string, string) {
+	st := strings.TrimSpace(r.Header.Get("X-Store-Id"))
+	wh := strings.TrimSpace(r.Header.Get("X-Warehouse-Id"))
+	if s.effectiveLedgerMode() == "remote" {
+		return st, wh
+	}
 	if st == "" {
 		st = "S1"
 	}
@@ -250,9 +328,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleSSOConfig(w http.ResponseWriter, _ *http.Request) {
-	enabled := s.SSO.OAuthIssuer != "" && s.SSO.OAuthClientID != ""
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ssoEnabled":           enabled,
+		"ssoEnabled":           s.ssoEnabled(),
+		"ledgerMode":           s.effectiveLedgerMode(),
+		"resourceAudience":     "api://xijian-ai",
 		"oauthIssuer":          s.SSO.OAuthIssuer,
 		"oauthClientId":        s.SSO.OAuthClientID,
 		"oauthClientNamespace": s.SSO.TargetNamespace,
@@ -317,9 +396,24 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, sess *auth.Session) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session": sess,
-		"profile": auth.GetRoleProfile(sess.Role),
-		"roles":   s.orderedProfiles(),
+		"session":    sess,
+		"profile":    auth.GetRoleProfile(sess.Role),
+		"roles":      s.orderedProfiles(),
+		"ssoEnabled": s.ssoEnabled(),
+		"ledgerMode": s.effectiveLedgerMode(),
+	})
+}
+
+func (s *Server) handleStores(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
+	items, err := s.Ledger.ListStores(r.Context(), bookOf(r))
+	if err != nil {
+		writeLedgerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":      items,
+		"ledgerMode": s.effectiveLedgerMode(),
+		"ssoEnabled": s.ssoEnabled(),
 	})
 }
 
@@ -373,14 +467,26 @@ func (s *Server) handlePhotoLookup(w http.ResponseWriter, r *http.Request, sess 
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "fallback_metadata", "reason": reason, "message": "识图额度已暂停，请用文字找款"})
 		return
 	}
-	diffs, _ := s.VLM.CompareStyles(r.Context(), []string{"SPU-01", "SPU-02"})
+	styles, err := s.Ledger.ListStyles(r.Context(), book, "")
+	if err != nil || len(styles) == 0 {
+		s.logTrace(r, sess.Role, "LOOKUP_COLD", "空图库冷启动降级")
+		writeJSON(w, http.StatusOK, map[string]any{"mode": "cold_start", "message": "图库还没有款图，先按文字找款"})
+		return
+	}
+	var ids []string
+	for i := 0; i < len(styles) && i < 2; i++ {
+		ids = append(ids, styles[i].ID)
+	}
+	diffs, _ := s.VLM.CompareStyles(r.Context(), ids)
 	s.Quota.Settle("vlm", 1, 1)
-	styles, _ := s.Ledger.ListStyles(r.Context(), book, "")
 	var candidates []map[string]any
-	for _, st := range styles {
-		if st.ID == "SPU-01" || st.ID == "SPU-02" {
-			candidates = append(candidates, map[string]any{"style": st, "diff": diffs[st.ID]})
+	for i := 0; i < len(styles) && i < 2; i++ {
+		st := styles[i]
+		diff := diffs[st.ID]
+		if diff == "" {
+			diff = st.Diff
 		}
+		candidates = append(candidates, map[string]any{"style": st, "diff": diff})
 	}
 	payload := map[string]any{"mode": "compare", "cacheHit": false, "candidates": candidates}
 	if req.SHA256 != "" {
@@ -397,9 +503,13 @@ func (s *Server) handleMatrix(w http.ResponseWriter, r *http.Request, sess *auth
 		writeErr(w, http.StatusForbidden, "ERR_FORBIDDEN", "观察账号无库存读取权限")
 		return
 	}
-	stID, whID := storeWhOf(r)
-	spuID := r.URL.Query().Get("spuId")
+	stID, whID := s.storeWhOf(r)
+	spuID := strings.TrimSpace(r.URL.Query().Get("spuId"))
 	if spuID == "" {
+		if s.effectiveLedgerMode() == "remote" {
+			writeJSON(w, http.StatusOK, map[string]any{"spuId": "", "storeId": stID, "warehouseId": whID, "cells": []any{}})
+			return
+		}
 		spuID = "SPU-01"
 	}
 	cells, err := s.Ledger.GetMatrix(r.Context(), bookOf(r), stID, whID, spuID)
@@ -417,6 +527,17 @@ func (s *Server) loadOrInitDraft(r *http.Request, draftID string) (nlu.InboundDr
 		return nlu.InboundDraft{}, err
 	}
 	if rec == nil {
+		if s.effectiveLedgerMode() == "remote" {
+			styles, _ := s.Ledger.ListStyles(r.Context(), book, "")
+			if len(styles) > 0 {
+				col := "黑色"
+				if len(styles[0].Colors) > 0 {
+					col = styles[0].Colors[0]
+				}
+				return nlu.NewInboundDraft(draftID, styles[0].ID, col, "NEW_PO"), nil
+			}
+			return nlu.NewInboundDraft(draftID, "", "黑色", "NEW_PO"), nil
+		}
 		d := nlu.NewInboundDraft(draftID, "SPU-01", "黑色", "PO-1001")
 		d.Deltas["黑色|alpha|M"] = 2
 		d.Deltas["黑色|alpha|XL"] = 1
@@ -424,6 +545,9 @@ func (s *Server) loadOrInitDraft(r *http.Request, draftID string) (nlu.InboundDr
 	}
 	var d nlu.InboundDraft
 	if err := json.Unmarshal([]byte(rec.PayloadJSON), &d); err != nil {
+		if s.effectiveLedgerMode() == "remote" {
+			return nlu.NewInboundDraft(draftID, "", "黑色", "NEW_PO"), nil
+		}
 		return nlu.NewInboundDraft(draftID, "SPU-01", "黑色", "PO-1001"), nil
 	}
 	if d.Deltas == nil {
@@ -436,7 +560,7 @@ func (s *Server) loadOrInitDraft(r *http.Request, draftID string) (nlu.InboundDr
 }
 
 func (s *Server) saveDraft(r *http.Request, sess *auth.Session, d nlu.InboundDraft) error {
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -449,7 +573,13 @@ func (s *Server) saveDraft(r *http.Request, sess *auth.Session, d nlu.InboundDra
 }
 
 func (s *Server) activeDraftID(r *http.Request) string {
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
+	if stID == "" {
+		stID = "default"
+	}
+	if whID == "" {
+		whID = "default"
+	}
 	return fmt.Sprintf("DRF-IN-%s-%s", stID, whID)
 }
 
@@ -553,7 +683,7 @@ func (s *Server) handleValidatePreview(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	id := r.PathValue("id")
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	d, err := s.loadOrInitDraft(r, id)
 	if err != nil {
 		writeLedgerErr(w, err)
@@ -577,7 +707,7 @@ func (s *Server) handleCommitInbound(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	id := r.PathValue("id")
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	var req struct {
 		ConfirmToken string `json:"confirmToken"`
 		Simulate409  bool   `json:"simulate409"`
@@ -664,7 +794,7 @@ func (s *Server) handleSalesCommit(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusForbidden, "ERR_FORBIDDEN", "当前角色无出库发货权限，请仅占货并通知仓库")
 		return
 	}
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	res, err := s.Ledger.CommitSales(r.Context(), ledger.SalesCommitRequest{
 		BookMode: bookOf(r), StoreID: stID, WarehouseID: whID,
 		PartyID: req.PartyID, Items: req.Items, DiscountCents: req.DiscountCents,
@@ -720,7 +850,7 @@ func (s *Server) handleInspectAfterSales(w http.ResponseWriter, r *http.Request,
 		Good bool `json:"good"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	as, err := s.Ledger.InspectAfterSales(r.Context(), bookOf(r), stID, whID, r.PathValue("id"), req.Good)
 	if err != nil {
 		writeLedgerErr(w, err)
@@ -861,7 +991,7 @@ func (s *Server) handleDispatchShipment(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusForbidden, "ERR_FORBIDDEN", "无出库发货权限")
 		return
 	}
-	stID, whID := storeWhOf(r)
+	stID, whID := s.storeWhOf(r)
 	sh, snap, err := s.Ledger.DispatchShipment(r.Context(), bookOf(r), stID, whID, r.PathValue("no"))
 	if err != nil {
 		writeLedgerErr(w, err)
